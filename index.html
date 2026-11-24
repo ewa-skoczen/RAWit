@@ -1,406 +1,47 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RAWit - edit your RAW, stage 2: edit pipeline</title>
-<style>
-:root{--bg:#2a2a2a;--stage:#1c1c1c;--panel:#333;--line:#454545;--text:#dcdcdc;--muted:#9a9a9a;--accent:#6aa9ff}
-*{box-sizing:border-box}
-html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:13px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
-#app{display:grid;grid-template-columns:1fr 280px;grid-template-rows:44px 1fr 28px;height:100%}
-header{grid-column:1/3;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--panel);border-bottom:1px solid var(--line)}
-header .sp,footer .sp{flex:1}
-button{font:inherit;color:var(--text);background:#3f3f3f;border:1px solid var(--line);border-radius:4px;padding:5px 11px;cursor:pointer}
-button:hover{background:#4a4a4a}
-button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-button.primary{background:var(--accent);border-color:var(--accent);color:#0d1b2e;font-weight:600}
-#stage{position:relative;background:var(--stage);overflow:hidden;min-width:0}
-canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
-canvas.drag{cursor:grabbing}
-#empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:24px;pointer-events:none}
-#empty h1{margin:0;font-size:20px;font-weight:600}
-#empty p{margin:0;color:var(--muted);max-width:36ch}
-#stage.over{outline:2px dashed var(--accent);outline-offset:-10px}
-aside{background:var(--panel);border-left:1px solid var(--line);padding:12px 14px;overflow:auto}
-.head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
-.head h2{font-size:13px;margin:0}
-aside h3{font-size:12px;font-weight:600;color:var(--muted);margin:16px 0 8px;padding-bottom:4px;border-bottom:1px solid var(--line)}
-.row{margin-bottom:10px}
-.row label{display:flex;justify-content:space-between;margin-bottom:2px;cursor:default}
-.row output{color:var(--muted);font-variant-numeric:tabular-nums}
-.row input{width:100%;accent-color:var(--accent);margin:0}
-.hint{color:var(--muted);font-size:12px;margin:12px 0 0}
-footer{grid-column:1/3;display:flex;gap:18px;align-items:center;padding:0 12px;background:var(--panel);border-top:1px solid var(--line);color:var(--muted);white-space:nowrap;overflow:hidden}
-#msg{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:#000c;padding:6px 12px;border-radius:4px;display:none;max-width:90%}
-@media (max-width:760px){#app{grid-template-columns:1fr}aside{display:none}header,footer{grid-column:1}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>RAWit: edit your RAW</title>
 </head>
 <body>
-<div id="app">
-  <header>
-    <button class="primary" id="open">Open photo</button>
-    <button id="test">24 MP test image</button>
-    <span class="sp"></span>
-    <button id="fit" title="Key 0">Fit</button>
-    <button id="actual" title="Key 1">100%</button>
-    <button id="zout" aria-label="Zoom out">−</button>
-    <button id="zin" aria-label="Zoom in">+</button>
-    <input type="file" id="file" accept="image/*" hidden>
-  </header>
+  <div id="app">
+    <header>
+      <strong class="brand">RAWit</strong>
+      <button class="primary" id="open">Open photo</button>
+      <button id="test">24 MP test image</button>
+      <span class="sp"></span>
+      <button id="fit" title="Key 0">Fit</button>
+      <button id="actual" title="Key 1">100%</button>
+      <button id="zout" aria-label="Zoom out">−</button>
+      <button id="zin" aria-label="Zoom in">+</button>
+      <input type="file" id="file" accept="image/*" hidden>
+    </header>
 
-  <div id="stage">
-    <canvas id="gl" aria-label="Photo preview"></canvas>
-    <div id="empty">
-      <h1>Drop a photo here</h1>
-      <p>JPG, PNG or WebP. RAW support arrives in stage 7.</p>
+    <div id="stage">
+      <canvas id="gl" aria-label="Photo preview"></canvas>
+      <div id="empty">
+        <h1 id="empty-title">Drop a photo here</h1>
+        <p id="empty-text">JPG, PNG or WebP. RAW support arrives in stage 7.</p>
+      </div>
+      <div id="msg" role="status"></div>
     </div>
-    <div id="msg" role="status"></div>
+
+    <aside>
+      <div class="head"><h2>Edit</h2><button id="resetAll">Reset all</button></div>
+      <div id="controls"></div>
+      <p class="hint">Double-click a slider to reset it.</p>
+    </aside>
+
+    <footer>
+      <span id="info">No photo</span>
+      <span id="tex"></span>
+      <span class="sp"></span>
+      <span id="zoomLabel"></span>
+    </footer>
   </div>
-
-  <aside>
-    <div class="head"><h2>Edit</h2><button id="resetAll">Reset all</button></div>
-    <div id="controls"></div>
-    <p class="hint">Double-click a slider to reset it.</p>
-  </aside>
-
-  <footer>
-    <span id="info">No photo</span>
-    <span id="tex"></span>
-    <span class="sp"></span>
-    <span id="zoomLabel"></span>
-  </footer>
-</div>
-
-<script>
-/* ============================================================
-   RAWit - edit your RAW, stage 2: WebGL2 edit pipeline.
-   Planned split once the project moves to Vite and TypeScript:
-   SLIDERS/params -> src/state/edit-params.ts
-   View           -> src/core/view.ts
-   Renderer       -> src/core/renderer.ts
-   ============================================================ */
-
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const signed = (v, digits = 0) => (v > 0 ? '+' : '') + v.toFixed(digits);
-
-/* ---------- Edit params: the single source of truth ----------
-   The UI, defaults, ranges and shader uniforms are all derived from this list.
-   Edits are plain serializable data, the original image is never modified. */
-const SLIDERS = [
-  { key: 'exposure',    label: 'Exposure',    group: 'Basic',   min: -5,   max: 5,   step: 0.01, def: 0, fmt: v => signed(v, 2) },
-  { key: 'contrast',    label: 'Contrast',    group: 'Basic',   min: -100, max: 100, step: 1,    def: 0, fmt: v => signed(v) },
-  { key: 'temperature', label: 'Temperature', group: 'Color',   min: -100, max: 100, step: 1,    def: 0, fmt: v => signed(v) },
-  { key: 'saturation',  label: 'Saturation',  group: 'Color',   min: -100, max: 100, step: 1,    def: 0, fmt: v => signed(v) },
-  { key: 'vignette',    label: 'Vignette',    group: 'Effects', min: -100, max: 100, step: 1,    def: 0, fmt: v => signed(v) },
-];
-const defaultParams = () => Object.fromEntries(SLIDERS.map(s => [s.key, s.def]));
-let params = defaultParams();
-
-/* ---------- View: viewport math, no WebGL involved ----------
-   zoom = CSS pixels per image pixel.
-   (cx, cy) = the image point shown at the center of the preview. */
-class View {
-  constructor() { this.zoom = 1; this.cx = 0; this.cy = 0; this.w = 1; this.h = 1; this.iw = 0; this.ih = 0; this.mode = 'fit'; }
-  get dpr() { return window.devicePixelRatio || 1; }
-  get has() { return this.iw > 0; }
-  fitZoom() { const pad = 24; return Math.max(0.001, Math.min((this.w - pad * 2) / this.iw, (this.h - pad * 2) / this.ih)); }
-  minZoom() { return Math.min(this.fitZoom(), 1 / this.dpr) * 0.5; }
-  maxZoom() { return 16; }
-  clampCenter() { this.cx = clamp(this.cx, 0, this.iw); this.cy = clamp(this.cy, 0, this.ih); }
-  fit() { this.zoom = this.fitZoom(); this.cx = this.iw / 2; this.cy = this.ih / 2; this.mode = 'fit'; }
-  /* Zoom while keeping the image point under (mx, my) fixed on screen. */
-  zoomAt(factor, mx, my) {
-    if (!this.has) return;
-    const z = clamp(this.zoom * factor, this.minZoom(), this.maxZoom());
-    const px = this.cx + (mx - this.w / 2) / this.zoom;
-    const py = this.cy + (my - this.h / 2) / this.zoom;
-    this.zoom = z;
-    this.cx = px - (mx - this.w / 2) / z;
-    this.cy = py - (my - this.h / 2) / z;
-    this.clampCenter(); this.mode = 'free';
-  }
-  /* "100%" means one image pixel per physical screen pixel. */
-  zoomTo100(mx = this.w / 2, my = this.h / 2) { this.zoomAt((1 / this.dpr) / this.zoom, mx, my); }
-  pan(dx, dy) { if (!this.has) return; this.cx -= dx / this.zoom; this.cy -= dy / this.zoom; this.clampCenter(); this.mode = 'free'; }
-  get percent() { return Math.round(this.zoom * this.dpr * 100); }
-}
-
-/* ---------- Renderer: all WebGL2 work lives here ---------- */
-const VERT = `#version 300 es
-uniform vec2 uImg; uniform vec2 uCenter; uniform float uZoom; uniform vec2 uView;
-out vec2 vUv;
-void main(){
-  // Full-screen-quad trick: corners come from gl_VertexID, so no vertex buffer is needed.
-  vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
-  vUv = c;
-  vec2 screen = (c * uImg - uCenter) * uZoom + uView * 0.5;
-  vec2 clip = screen / uView * 2.0 - 1.0;
-  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
-}`;
-
-/* Order of operations matters. Light-based edits run in linear space, where
-   doubling the light really means +1 EV. Contrast and saturation are applied
-   after the sRGB encode because they are perceptual adjustments. */
-const FRAG = `#version 300 es
-precision highp float;
-uniform sampler2D uTex;
-uniform float uExposure, uContrast, uSaturation, uTemperature, uVignette;
-in vec2 vUv; out vec4 o;
-
-vec3 toLinear(vec3 c){ return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
-vec3 toSrgb(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
-
-void main(){
-  vec4 t = texture(uTex, vUv);
-  vec3 c = toLinear(t.rgb);
-
-  c *= exp2(uExposure);                                           // exposure in EV stops
-  c *= vec3(1.0 + 0.3 * uTemperature, 1.0, 1.0 - 0.3 * uTemperature); // simple warm/cool gain
-  float d = length((vUv - 0.5) * 2.0);                            // 0 in the center, about 1.41 in corners
-  c *= max(0.0, 1.0 + 0.9 * uVignette * smoothstep(0.4, 1.4, d)); // vignette, negative darkens edges
-
-  vec3 s = toSrgb(clamp(c, 0.0, 1.0));
-  s = (s - 0.5) * (1.0 + uContrast) + 0.5;                        // contrast around mid-gray
-  float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
-  s = mix(vec3(luma), s, 1.0 + uSaturation);                      // saturation as distance from gray
-
-  o = vec4(mix(vec3(0.11), clamp(s, 0.0, 1.0), t.a), 1.0);        // transparent PNGs show the stage color
-}`;
-
-class Renderer {
-  constructor(canvas) {
-    this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
-    if (!gl) throw new Error('WebGL2 is not available in this browser.');
-    this.gl = gl;
-    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    this.prog = this.#program(VERT, FRAG);
-    this.u = {};
-    for (const n of ['uImg', 'uCenter', 'uZoom', 'uView', 'uTex', 'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette'])
-      this.u[n] = gl.getUniformLocation(this.prog, n);
-    this.vao = gl.createVertexArray();
-    this.tex = null;
-  }
-  #shader(type, src) {
-    const gl = this.gl, s = gl.createShader(type);
-    gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-    return s;
-  }
-  #program(v, f) {
-    const gl = this.gl, p = gl.createProgram();
-    gl.attachShader(p, this.#shader(gl.VERTEX_SHADER, v));
-    gl.attachShader(p, this.#shader(gl.FRAGMENT_SHADER, f));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    return p;
-  }
-  setImage(bitmap) {
-    const gl = this.gl;
-    if (this.tex) gl.deleteTexture(this.tex);
-    this.tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  }
-  /* Match the drawing buffer to the element size and the screen pixel density. */
-  resize() {
-    const dpr = window.devicePixelRatio || 1, c = this.canvas;
-    const w = Math.max(1, Math.round(c.clientWidth * dpr)), h = Math.max(1, Math.round(c.clientHeight * dpr));
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    this.gl.viewport(0, 0, w, h);
-  }
-  draw(view, p) {
-    const gl = this.gl, u = this.u;
-    gl.clearColor(0.11, 0.11, 0.11, 1); gl.clear(gl.COLOR_BUFFER_BIT);
-    if (!this.tex || !view.has) return;
-    gl.useProgram(this.prog); gl.bindVertexArray(this.vao);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex); gl.uniform1i(u.uTex, 0);
-    gl.uniform2f(u.uImg, view.iw, view.ih);
-    gl.uniform2f(u.uCenter, view.cx, view.cy);
-    gl.uniform1f(u.uZoom, view.zoom);
-    gl.uniform2f(u.uView, view.w, view.h);
-    gl.uniform1f(u.uExposure, p.exposure);
-    gl.uniform1f(u.uContrast, p.contrast / 100);
-    gl.uniform1f(u.uSaturation, p.saturation / 100);
-    gl.uniform1f(u.uTemperature, p.temperature / 100);
-    gl.uniform1f(u.uVignette, p.vignette / 100);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  }
-}
-
-/* ---------- UI glue ---------- */
-const $ = id => document.getElementById(id);
-const canvas = $('gl'), stage = $('stage');
-const view = new View();
-let renderer;
-
-function say(text, ms = 4000) {
-  const m = $('msg'); m.textContent = text; m.style.display = 'block';
-  clearTimeout(say.t); say.t = setTimeout(() => (m.style.display = 'none'), ms);
-}
-
-try { renderer = new Renderer(canvas); }
-catch (e) { $('empty').querySelector('h1').textContent = 'WebGL2 is not supported'; $('empty').querySelector('p').textContent = e.message; }
-
-/* Render on demand: draw only when something changed, never in a constant loop. */
-let queued = false;
-function render() {
-  if (!renderer || queued) return;
-  queued = true;
-  requestAnimationFrame(() => {
-    queued = false;
-    renderer.draw(view, params);
-    $('zoomLabel').textContent = view.has ? 'Zoom ' + view.percent + '%' : '';
-  });
-}
-
-function onResize() {
-  if (!renderer) return;
-  renderer.resize();
-  view.w = canvas.clientWidth; view.h = canvas.clientHeight;
-  if (view.has && view.mode === 'fit') view.fit();
-  render();
-}
-new ResizeObserver(onResize).observe(stage);
-window.addEventListener('resize', onResize);
-
-/* Edit panel, generated from SLIDERS. */
-function buildPanel() {
-  const root = $('controls'); let group = '';
-  for (const s of SLIDERS) {
-    if (s.group !== group) { group = s.group; const h = document.createElement('h3'); h.textContent = group; root.append(h); }
-    const row = document.createElement('div'); row.className = 'row';
-    row.innerHTML = `<label for="s-${s.key}">${s.label}<output id="o-${s.key}"></output></label>` +
-      `<input type="range" id="s-${s.key}" min="${s.min}" max="${s.max}" step="${s.step}">`;
-    root.append(row);
-    row.querySelector('input').addEventListener('input', e => setParam(s.key, +e.target.value));
-    row.addEventListener('dblclick', () => setParam(s.key, s.def));
-  }
-  syncPanel();
-}
-function syncPanel() {
-  for (const s of SLIDERS) { $('s-' + s.key).value = params[s.key]; $('o-' + s.key).textContent = s.fmt(params[s.key]); }
-}
-function setParam(key, value) { params[key] = value; syncPanel(); render(); }
-function resetAll() { params = defaultParams(); syncPanel(); render(); }
-$('resetAll').addEventListener('click', resetAll);
-
-/* Load a File or canvas. EXIF orientation is applied, and images above the GPU
-   texture limit are downscaled (full-quality tiling comes with export in stage 6). */
-async function load(src, name) {
-  if (!renderer) return;
-  try {
-    $('info').textContent = 'Loading…';
-    const opts = { imageOrientation: 'from-image', premultiplyAlpha: 'none' };
-    let bmp = await createImageBitmap(src, opts);
-    const iw = bmp.width, ih = bmp.height, big = Math.max(iw, ih);
-    if (big > renderer.maxTex) {
-      const s = renderer.maxTex / big;
-      const small = await createImageBitmap(bmp, { ...opts, resizeWidth: Math.floor(iw * s), resizeHeight: Math.floor(ih * s), resizeQuality: 'high' });
-      bmp.close(); bmp = small;
-    }
-    const tw = bmp.width, th = bmp.height;
-    renderer.setImage(bmp); bmp.close();
-    resetAll();
-    view.iw = iw; view.ih = ih; view.w = canvas.clientWidth; view.h = canvas.clientHeight; view.fit();
-    $('empty').style.display = 'none';
-    $('info').textContent = name + ', ' + iw + '×' + ih + ' px (' + (iw * ih / 1e6).toFixed(1) + ' MP)';
-    $('tex').textContent = 'Texture ' + tw + '×' + th + (tw !== iw ? ' (downscaled to the ' + renderer.maxTex + ' px GPU limit)' : ', GPU limit ' + renderer.maxTex + ' px');
-    render();
-  } catch (err) {
-    if (!view.has) $('info').textContent = 'No photo';
-    say('Could not decode this file. Browsers can’t read RAW formats, that comes in stage 7.');
-    console.error(err);
-  }
-}
-
-/* 6000×4000 (24 MP) test image: 250 px grid, gradient and rings. */
-function makeTestImage() {
-  const c = document.createElement('canvas'); c.width = 6000; c.height = 4000;
-  const g = c.getContext('2d');
-  const grad = g.createLinearGradient(0, 0, 6000, 4000);
-  grad.addColorStop(0, '#1d3557'); grad.addColorStop(0.5, '#e07a5f'); grad.addColorStop(1, '#f2cc8f');
-  g.fillStyle = grad; g.fillRect(0, 0, 6000, 4000);
-  g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 2;
-  for (let x = 0; x <= 6000; x += 250) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 4000); g.stroke(); }
-  for (let y = 0; y <= 4000; y += 250) { g.beginPath(); g.moveTo(0, y); g.lineTo(6000, y); g.stroke(); }
-  g.lineWidth = 10; g.strokeStyle = '#fff';
-  for (let r = 300; r <= 1500; r += 300) { g.beginPath(); g.arc(3000, 2000, r, 0, Math.PI * 2); g.stroke(); }
-  g.fillStyle = '#fff'; g.font = 'bold 260px sans-serif'; g.textAlign = 'center';
-  g.fillText('6000 × 4000', 3000, 2090);
-  return c;
-}
-
-/* Pan (mouse or one finger) and pinch zoom (two fingers). */
-const ptrs = new Map(); let last = null;
-const pos = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-function gesture() {
-  const p = [...ptrs.values()];
-  if (p.length === 1) return { x: p[0].x, y: p[0].y, d: 0 };
-  return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2, d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) };
-}
-canvas.addEventListener('pointerdown', e => {
-  canvas.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, pos(e)); last = gesture(); canvas.classList.add('drag');
-});
-canvas.addEventListener('pointermove', e => {
-  if (!ptrs.has(e.pointerId)) return;
-  ptrs.set(e.pointerId, pos(e));
-  const g = gesture();
-  if (last && g.d && last.d) view.zoomAt(g.d / last.d, g.x, g.y);
-  if (last) view.pan(g.x - last.x, g.y - last.y);
-  last = g; render();
-});
-const release = e => { ptrs.delete(e.pointerId); last = ptrs.size ? gesture() : null; if (!ptrs.size) canvas.classList.remove('drag'); };
-canvas.addEventListener('pointerup', release);
-canvas.addEventListener('pointercancel', release);
-
-canvas.addEventListener('wheel', e => {
-  e.preventDefault();
-  const k = e.deltaMode === 1 ? 16 : 1, p = pos(e);
-  view.zoomAt(Math.exp(-e.deltaY * k * (e.ctrlKey ? 0.01 : 0.0015)), p.x, p.y);
-  render();
-}, { passive: false });
-
-canvas.addEventListener('dblclick', e => {
-  const p = pos(e);
-  if (view.mode === 'fit') view.zoomTo100(p.x, p.y); else view.fit();
-  render();
-});
-
-/* Toolbar buttons and keyboard shortcuts */
-const act = {
-  fit: () => view.fit(),
-  actual: () => view.zoomTo100(),
-  zin: () => view.zoomAt(1.25, view.w / 2, view.h / 2),
-  zout: () => view.zoomAt(0.8, view.w / 2, view.h / 2),
-};
-for (const k in act) $(k).addEventListener('click', () => { act[k](); render(); });
-window.addEventListener('keydown', e => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'INPUT') return;
-  const map = { '0': 'fit', '1': 'actual', '+': 'zin', '=': 'zin', '-': 'zout' };
-  if (map[e.key]) { act[map[e.key]](); render(); }
-});
-
-/* Loading: button, drag and drop, test image */
-$('open').addEventListener('click', () => $('file').click());
-$('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) load(f, f.name); e.target.value = ''; });
-$('test').addEventListener('click', () => load(makeTestImage(), 'Test image'));
-window.addEventListener('dragover', e => { e.preventDefault(); stage.classList.add('over'); });
-window.addEventListener('dragleave', e => { if (!e.relatedTarget) stage.classList.remove('over'); });
-window.addEventListener('drop', e => {
-  e.preventDefault(); stage.classList.remove('over');
-  const f = e.dataTransfer.files[0]; if (f) load(f, f.name);
-});
-
-canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); say('WebGL context lost. Reload the page.', 8000); });
-buildPanel();
-onResize();
-</script>
+  <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
