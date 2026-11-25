@@ -4,6 +4,7 @@ import { View } from './core/view';
 import { el } from './lib/dom';
 import { makeTestImage } from './lib/test-image';
 import { defaultParams, type EditParams, type ParamKey } from './state/edit-params';
+import { createCompare } from './ui/compare';
 import { createPanel } from './ui/panel';
 import { attachViewportControls } from './ui/viewport-controls';
 
@@ -39,7 +40,7 @@ function render(): void {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    renderer.draw(view, params);
+    renderer.draw(view, params, compare.split);
     el('zoomLabel').textContent = view.hasImage ? `Zoom ${view.percent}%` : '';
   });
 }
@@ -110,6 +111,7 @@ async function load(source: ImageBitmapSource, name: string): Promise<void> {
   }
 }
 
+const compare = createCompare(() => view.hasImage, render);
 attachViewportControls(canvas, view, render);
 
 /* Toolbar buttons and keyboard shortcuts */
@@ -124,10 +126,18 @@ for (const name of Object.keys(actions) as ActionName[]) {
   el(name).addEventListener('click', () => { actions[name](); render(); });
 }
 const shortcuts: Record<string, ActionName> = { '0': 'fit', '1': 'actual', '+': 'zin', '=': 'zin', '-': 'zout' };
+const help = el<HTMLDialogElement>('help');
+el('before').addEventListener('click', () => compare.toggle('before'));
+el('split').addEventListener('click', () => compare.toggle('split'));
+el('helpBtn').addEventListener('click', () => help.showModal());
 window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement) return;
-  const name = shortcuts[e.key];
-  if (name) { actions[name](); render(); }
+  const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range';
+  if (e.ctrlKey || e.metaKey || e.altKey || typing || help.open) return;
+  const key = e.key.toLowerCase();
+  if (key === '\\') compare.toggle('before');
+  else if (key === 'y') compare.toggle('split');
+  else if (key === '?') help.showModal();
+  else if (shortcuts[key]) { actions[shortcuts[key]](); render(); }
 });
 
 /* Loading: file picker, drag and drop, test image */

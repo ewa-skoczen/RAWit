@@ -4,7 +4,7 @@ import type { View } from './view';
 
 const UNIFORM_NAMES = [
   'uImg', 'uCenter', 'uZoom', 'uView', 'uTex',
-  'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette',
+  'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uSplitX',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
 
@@ -52,7 +52,8 @@ export class Renderer {
     this.gl.viewport(0, 0, width, height);
   }
 
-  draw(view: View, params: EditParams): void {
+  /** `split`: -1 draws only the edit, 0 to 1 shows the original on that fraction of the width. */
+  draw(view: View, params: EditParams, split = -1): void {
     const { gl, uniforms: u } = this;
     gl.clearColor(0.11, 0.11, 0.11, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -71,6 +72,7 @@ export class Renderer {
     gl.uniform1f(u.uSaturation, params.saturation / 100);
     gl.uniform1f(u.uTemperature, params.temperature / 100);
     gl.uniform1f(u.uVignette, params.vignette / 100);
+    gl.uniform1f(u.uSplitX, split < 0 ? -1 : split * this.canvas.width);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 

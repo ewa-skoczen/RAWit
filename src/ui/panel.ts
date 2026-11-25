@@ -1,51 +1,80 @@
+import { clamp } from '../lib/math';
 import { SLIDERS, type EditParams, type ParamKey } from '../state/edit-params';
 
-/** Builds the edit panel from SLIDERS. Double-clicking a row resets that slider. */
+/**
+ * Builds the edit panel from SLIDERS: one collapsible section per group, and a
+ * slider plus a typed value field per parameter. Double-click a label or slider to reset it.
+ */
 export function createPanel(root: HTMLElement, onChange: (key: ParamKey, value: number) => void) {
-  const inputs = new Map<ParamKey, HTMLInputElement>();
-  const outputs = new Map<ParamKey, HTMLOutputElement>();
+  const sliders = new Map<ParamKey, HTMLInputElement>();
+  const fields = new Map<ParamKey, HTMLInputElement>();
   let group = '';
+  let body: HTMLElement = root;
 
-  for (const slider of SLIDERS) {
-    if (slider.group !== group) {
-      group = slider.group;
-      const heading = document.createElement('h3');
-      heading.textContent = group;
-      root.append(heading);
+  for (const def of SLIDERS) {
+    if (def.group !== group) {
+      group = def.group;
+      const details = document.createElement('details');
+      details.className = 'group';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.textContent = group;
+      body = document.createElement('div');
+      details.append(summary, body);
+      root.append(details);
     }
+
     const row = document.createElement('div');
     row.className = 'row';
 
+    const line = document.createElement('div');
+    line.className = 'line';
     const label = document.createElement('label');
-    label.htmlFor = `slider-${slider.key}`;
-    label.textContent = slider.label;
-    const output = document.createElement('output');
-    label.append(output);
+    label.htmlFor = `slider-${def.key}`;
+    label.textContent = def.label;
 
-    const input = document.createElement('input');
-    input.type = 'range';
-    input.id = `slider-${slider.key}`;
-    input.min = String(slider.min);
-    input.max = String(slider.max);
-    input.step = String(slider.step);
+    const field = document.createElement('input');
+    field.type = 'number';
+    field.className = 'num';
+    field.min = String(def.min);
+    field.max = String(def.max);
+    field.step = String(def.step);
+    field.setAttribute('aria-label', `${def.label} value`);
+    line.append(label, field);
 
-    row.append(label, input);
-    root.append(row);
-    input.addEventListener('input', () => onChange(slider.key, Number(input.value)));
-    row.addEventListener('dblclick', () => onChange(slider.key, slider.def));
-    inputs.set(slider.key, input);
-    outputs.set(slider.key, output);
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.id = `slider-${def.key}`;
+    slider.min = String(def.min);
+    slider.max = String(def.max);
+    slider.step = String(def.step);
+
+    row.append(line, slider);
+    body.append(row);
+
+    slider.addEventListener('input', () => onChange(def.key, Number(slider.value)));
+    field.addEventListener('change', () => {
+      const typed = Number(field.value);
+      if (field.value.trim() === '' || Number.isNaN(typed)) { field.value = slider.value; return; }
+      onChange(def.key, Number(clamp(typed, def.min, def.max).toFixed(def.decimals)));
+    });
+    const reset = (): void => onChange(def.key, def.def);
+    label.addEventListener('dblclick', reset);
+    slider.addEventListener('dblclick', reset);
+
+    sliders.set(def.key, slider);
+    fields.set(def.key, field);
   }
 
   return {
-    /** Pushes the current params into the slider positions and value labels. */
+    /** Pushes the current params into the slider positions and value fields. */
     sync(params: EditParams): void {
-      for (const slider of SLIDERS) {
-        const value = params[slider.key];
-        const input = inputs.get(slider.key);
-        const output = outputs.get(slider.key);
-        if (input) input.value = String(value);
-        if (output) output.textContent = slider.format(value);
+      for (const def of SLIDERS) {
+        const value = params[def.key];
+        const slider = sliders.get(def.key);
+        const field = fields.get(def.key);
+        if (slider) slider.value = String(value);
+        if (field) field.value = value.toFixed(def.decimals);
       }
     },
   };

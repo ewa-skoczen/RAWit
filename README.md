@@ -11,6 +11,9 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Fit to window and 100% pixel view
 - Non-destructive edits: the original image is never modified
 - Real-time GPU adjustments: exposure, contrast, temperature, saturation, vignette
+- Collapsible edit panels with typed value fields and double-click reset
+- Before/after comparison: toggle the original or drag a split divider
+- Keyboard shortcuts (press `?` in the app)
 - Correct EXIF orientation and automatic handling of the GPU texture size limit
 
 ## Getting started
@@ -43,7 +46,7 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 
 - [x] WebGL2 renderer with pan and zoom
 - [x] Edit parameters and GPU sliders
-- [ ] Lightroom-style layout, before/after view and keyboard shortcuts
+- [x] Lightroom-style layout, before/after view and keyboard shortcuts
 - [ ] Live histogram
 - [ ] Undo/redo history and presets
 - [ ] Full-resolution export (JPG, PNG)

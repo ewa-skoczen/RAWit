@@ -13,10 +13,17 @@
       <button class="primary" id="open">Open photo</button>
       <button id="test">24 MP test image</button>
       <span class="sp"></span>
-      <button id="fit" title="Key 0">Fit</button>
-      <button id="actual" title="Key 1">100%</button>
-      <button id="zout" aria-label="Zoom out">−</button>
-      <button id="zin" aria-label="Zoom in">+</button>
+      <div class="seg" role="group" aria-label="Compare">
+        <button id="before" aria-pressed="false" title="Show original (\)">Before</button>
+        <button id="split" aria-pressed="false" title="Split view (Y)">Split</button>
+      </div>
+      <div class="seg" role="group" aria-label="Zoom">
+        <button id="fit" title="Fit to window (0)">Fit</button>
+        <button id="actual" title="100% (1)">100%</button>
+        <button id="zout" aria-label="Zoom out" title="Zoom out (−)">−</button>
+        <button id="zin" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      </div>
+      <button id="helpBtn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
       <input type="file" id="file" accept="image/*" hidden>
     </header>
 
@@ -26,13 +33,17 @@
         <h1 id="empty-title">Drop a photo here</h1>
         <p id="empty-text">JPG, PNG or WebP. RAW support arrives in stage 7.</p>
       </div>
+      <span id="beforeTag" class="tag" hidden>Before</span>
+      <div id="divider" hidden role="separator" aria-label="Before and after divider">
+        <span class="tag l">Before</span><span class="tag r">After</span>
+      </div>
       <div id="msg" role="status"></div>
     </div>
 
     <aside>
       <div class="head"><h2>Edit</h2><button id="resetAll">Reset all</button></div>
       <div id="controls"></div>
-      <p class="hint">Double-click a slider to reset it.</p>
+      <p class="hint">Double-click a slider or its name to reset it.</p>
     </aside>
 
     <footer>
@@ -42,6 +53,20 @@
       <span id="zoomLabel"></span>
     </footer>
   </div>
+
+  <dialog id="help">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>0</kbd></dt><dd>Fit to window</dd>
+      <dt><kbd>1</kbd></dt><dd>Zoom to 100%</dd>
+      <dt><kbd>+</kbd> <kbd>−</kbd></dt><dd>Zoom in and out</dd>
+      <dt><kbd>\</kbd></dt><dd>Show the original (before)</dd>
+      <dt><kbd>Y</kbd></dt><dd>Split before and after</dd>
+      <dt><kbd>?</kbd></dt><dd>Show this list</dd>
+    </dl>
+    <p class="hint">Scroll to zoom, drag to pan, double-click the photo to switch between fit and 100%.</p>
+    <form method="dialog"><button class="primary">Close</button></form>
+  </dialog>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
