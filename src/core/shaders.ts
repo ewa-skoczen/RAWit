@@ -20,6 +20,7 @@ precision highp float;
 uniform sampler2D uTex;
 uniform float uExposure, uContrast, uSaturation, uTemperature, uVignette;
 uniform float uSplitX; // device pixels left of this x show the original, -1 shows only the edit
+uniform float uClip;   // 1 paints clipped highlights red and clipped shadows blue
 in vec2 vUv; out vec4 o;
 
 vec3 toLinear(vec3 c){ return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
@@ -40,5 +41,10 @@ void main(){
   s = mix(vec3(luma), s, 1.0 + uSaturation);                           // saturation as distance from gray
 
   vec3 shown = gl_FragCoord.x < uSplitX ? t.rgb : clamp(s, 0.0, 1.0);   // before/after comparison
+  if (uClip > 0.5) {                                                    // thresholds match core/histogram.ts
+    float m = max(shown.r, max(shown.g, shown.b));
+    if (m >= 0.995) shown = vec3(1.0, 0.1, 0.1);
+    else if (m <= 0.005) shown = vec3(0.1, 0.3, 1.0);
+  }
   o = vec4(mix(vec3(0.11), shown, t.a), 1.0);                          // transparent PNGs show the stage color
 }`;

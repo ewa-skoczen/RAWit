@@ -5,6 +5,7 @@ import { el } from './lib/dom';
 import { makeTestImage } from './lib/test-image';
 import { defaultParams, type EditParams, type ParamKey } from './state/edit-params';
 import { createCompare } from './ui/compare';
+import { createHistogramView } from './ui/histogram';
 import { createPanel } from './ui/panel';
 import { attachViewportControls } from './ui/viewport-controls';
 
@@ -40,7 +41,7 @@ function render(): void {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    renderer.draw(view, params, compare.split);
+    renderer.draw(view, params, compare.split, showClipping);
     el('zoomLabel').textContent = view.hasImage ? `Zoom ${view.percent}%` : '';
   });
 }
@@ -54,15 +55,33 @@ function onResize(): void {
 new ResizeObserver(onResize).observe(stage);
 window.addEventListener('resize', onResize);
 
+const histogramCanvas = el<HTMLCanvasElement>('histogram');
+const histogram = createHistogramView(histogramCanvas);
+new ResizeObserver(() => histogram.redraw()).observe(histogramCanvas);
+let showClipping = false;
+
+/** The histogram depends on the image and the edits only, so it is not recomputed on pan or zoom. */
+let histogramQueued = false;
+function updateHistogram(): void {
+  if (!renderer || histogramQueued) return;
+  histogramQueued = true;
+  requestAnimationFrame(() => {
+    histogramQueued = false;
+    histogram.draw(renderer.readHistogram(view, params));
+  });
+}
+
 const panel = createPanel(el('controls'), (key: ParamKey, value: number) => {
   params = { ...params, [key]: value };
   panel.sync(params);
   render();
+  updateHistogram();
 });
 function resetAll(): void {
   params = defaultParams();
   panel.sync(params);
   render();
+  updateHistogram();
 }
 el('resetAll').addEventListener('click', resetAll);
 panel.sync(params);
@@ -126,6 +145,13 @@ for (const name of Object.keys(actions) as ActionName[]) {
   el(name).addEventListener('click', () => { actions[name](); render(); });
 }
 const shortcuts: Record<string, ActionName> = { '0': 'fit', '1': 'actual', '+': 'zin', '=': 'zin', '-': 'zout' };
+function toggleClipping(): void {
+  if (!view.hasImage) return;
+  showClipping = !showClipping;
+  el('clipping').setAttribute('aria-pressed', String(showClipping));
+  render();
+}
+el('clipping').addEventListener('click', toggleClipping);
 const help = el<HTMLDialogElement>('help');
 el('before').addEventListener('click', () => compare.toggle('before'));
 el('split').addEventListener('click', () => compare.toggle('split'));
@@ -136,6 +162,7 @@ window.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (key === '\\') compare.toggle('before');
   else if (key === 'y') compare.toggle('split');
+  else if (key === 'j') toggleClipping();
   else if (key === '?') help.showModal();
   else if (shortcuts[key]) { actions[shortcuts[key]](); render(); }
 });
