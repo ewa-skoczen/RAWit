@@ -12,6 +12,8 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Non-destructive edits: the original image is never modified
 - Real-time GPU adjustments: exposure, contrast, temperature, saturation, vignette
 - Live histogram (RGB and luminance) with a clipping overlay for blown highlights and crushed shadows
+- Undo/redo with a clickable history, built-in and custom presets, and export/import of edits as JSON
+- Edits and the last photo are remembered across reloads (IndexedDB)
 - Collapsible edit panels with typed value fields and double-click reset
 - Before/after comparison: toggle the original or drag a split divider
 - Keyboard shortcuts (press `?` in the app)
@@ -26,14 +28,14 @@ npm install
 npm run dev
 ```
 
-Other scripts: `npm run build` (type check and production build), `npm run preview`, `npm run typecheck`.
+Other scripts: `npm test` (unit tests), `npm run build` (type check and production build), `npm run preview`, `npm run typecheck`.
 
 ## Project structure
 
 ```
 src/
   core/     WebGL2 renderer, shaders and viewport math (no UI code)
-  state/    edit parameters and slider definitions
+  state/    edit parameters, undo history, presets and storage (unit-tested)
   ui/       edit panel and viewport interactions
   lib/      small shared helpers
 docs/       architecture notes, color pipeline
@@ -49,7 +51,7 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - [x] Edit parameters and GPU sliders
 - [x] Lightroom-style layout, before/after view and keyboard shortcuts
 - [x] Live histogram
-- [ ] Undo/redo history and presets
+- [x] Undo/redo history and presets
 - [ ] Full-resolution export (JPG, PNG)
 - [ ] RAW decoding with LibRaw compiled to WebAssembly
 - [ ] RAW pipeline: white balance, demosaicing, color matrices, tone curve

@@ -62,3 +62,17 @@ kbd{background:#262626;border:1px solid var(--line);border-radius:3px;padding:0 
 .histogram{margin-bottom:6px}
 .histogram button{padding:2px 9px;font-size:12px}
 #histogram{display:block;width:100%;height:110px;background:#262626;border:1px solid var(--line);border-radius:4px;cursor:default;touch-action:auto}
+button:disabled{opacity:.45;cursor:default}
+button:disabled:hover{background:#3f3f3f}
+.presets,.history{list-style:none;margin:0 0 8px;padding:0}
+.presets li{display:flex;gap:4px;margin-bottom:3px}
+.presets .apply{flex:1;text-align:left}
+.presets li button:last-child:not(.apply){padding:5px 9px}
+.preset-form{display:flex;gap:6px}
+.preset-form input{flex:1;min-width:0;background:#262626;border:1px solid var(--line);border-radius:4px;color:var(--text);padding:4px 8px;font:inherit}
+.history{max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:4px;background:#2b2b2b}
+.history button{width:100%;text-align:left;border:0;border-radius:0;background:transparent;padding:4px 8px}
+.history button:hover{background:#3a3a3a}
+.history button[aria-current="true"]{background:var(--accent);color:#0d1b2e}
+.history .future button{color:var(--muted)}
+.actions{display:flex;gap:6px}

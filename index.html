@@ -12,6 +12,10 @@
       <strong class="brand">RAWit</strong>
       <button class="primary" id="open">Open photo</button>
       <button id="test">24 MP test image</button>
+      <div class="seg" role="group" aria-label="History">
+        <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+        <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+      </div>
       <span class="sp"></span>
       <div class="seg" role="group" aria-label="Compare">
         <button id="before" aria-pressed="false" title="Show original (\)">Before</button>
@@ -45,8 +49,21 @@
         <div class="head"><h2>Histogram</h2><button id="clipping" aria-pressed="false" title="Show clipped areas (J)">Clipping</button></div>
         <canvas id="histogram" aria-label="Histogram"></canvas>
       </section>
+      <details class="group" open>
+        <summary>Presets</summary>
+        <div id="presets"></div>
+      </details>
       <div class="head"><h2>Edit</h2><button id="resetAll">Reset all</button></div>
       <div id="controls"></div>
+      <details class="group" open>
+        <summary>History</summary>
+        <ol id="history" class="history"></ol>
+        <div class="actions">
+          <button id="exportEdits">Export edits</button>
+          <button id="importEdits">Import edits</button>
+        </div>
+        <input type="file" id="importFile" accept=".json,application/json" hidden>
+      </details>
       <p class="hint">Double-click a slider or its name to reset it.</p>
     </aside>
 
@@ -67,6 +84,8 @@
       <dt><kbd>\</kbd></dt><dd>Show the original (before)</dd>
       <dt><kbd>Y</kbd></dt><dd>Split before and after</dd>
       <dt><kbd>J</kbd></dt><dd>Show clipped highlights (red) and shadows (blue)</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
       <dt><kbd>?</kbd></dt><dd>Show this list</dd>
     </dl>
     <p class="hint">Scroll to zoom, drag to pan, double-click the photo to switch between fit and 100%.</p>
