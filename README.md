@@ -4,6 +4,8 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 
 > **Status:** work in progress. RAW support is planned, see the roadmap below.
 
+![RAWit screenshot](docs/screenshot.png)
+
 ## Features
 
 - Open photos with a file picker or drag and drop (JPG, PNG, WebP)
@@ -14,6 +16,7 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Live histogram (RGB and luminance) with a clipping overlay for blown highlights and crushed shadows
 - Undo/redo with a clickable history, built-in and custom presets, and export/import of edits as JSON
 - Edits and the last photo are remembered across reloads (IndexedDB)
+- Export to JPG or PNG at full or reduced size, rendered on the GPU in bands with a progress bar and cancel
 - Collapsible edit panels with typed value fields and double-click reset
 - Before/after comparison: toggle the original or drag a split divider
 - Keyboard shortcuts (press `?` in the app)
@@ -37,6 +40,7 @@ src/
   core/     WebGL2 renderer, shaders and viewport math (no UI code)
   state/    edit parameters, undo history, presets and storage (unit-tested)
   ui/       edit panel and viewport interactions
+  export/   banded full-resolution export (JPG, PNG)
   lib/      small shared helpers
 docs/       architecture notes, color pipeline
 ```
@@ -52,7 +56,7 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - [x] Lightroom-style layout, before/after view and keyboard shortcuts
 - [x] Live histogram
 - [x] Undo/redo history and presets
-- [ ] Full-resolution export (JPG, PNG)
+- [x] Full-resolution export (JPG, PNG)
 - [ ] RAW decoding with LibRaw compiled to WebAssembly
 - [ ] RAW pipeline: white balance, demosaicing, color matrices, tone curve
 - [ ] Crop, tone curve, HSL and local masks
@@ -61,5 +65,6 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 ## Known limitations
 
 - RAW files are not supported yet. Browsers cannot decode them natively.
-- Images larger than the GPU texture limit are downscaled for preview.
+- Images larger than the GPU texture limit are downscaled, for preview and for export. Tiled rendering is not implemented.
+- Export does not carry over metadata (EXIF, ICC profile) and flattens transparency onto white.
 - Colors are passed through as sRGB. A linear, wide-gamut pipeline arrives with RAW support.
