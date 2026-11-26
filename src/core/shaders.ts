@@ -21,6 +21,8 @@ uniform sampler2D uTex;
 uniform float uExposure, uContrast, uSaturation, uTemperature, uVignette;
 uniform float uSplitX; // device pixels left of this x show the original, -1 shows only the edit
 uniform float uClip;   // 1 paints clipped highlights red and clipped shadows blue
+uniform vec3 uBackground; // what transparent pixels are flattened onto
+uniform float uLinearInput; // 1 when the texture already holds linear light (RAW data)
 in vec2 vUv; out vec4 o;
 
 vec3 toLinear(vec3 c){ return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
@@ -28,7 +30,9 @@ vec3 toSrgb(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.0
 
 void main(){
   vec4 t = texture(uTex, vUv);
-  vec3 c = toLinear(t.rgb);
+  bool linear = uLinearInput > 0.5;
+  vec3 c = linear ? t.rgb : toLinear(t.rgb);
+  vec3 original = linear ? toSrgb(clamp(t.rgb, 0.0, 1.0)) : t.rgb;
 
   c *= exp2(uExposure);                                                // exposure in EV stops
   c *= vec3(1.0 + 0.3 * uTemperature, 1.0, 1.0 - 0.3 * uTemperature);  // simple warm/cool gain
@@ -40,11 +44,11 @@ void main(){
   float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
   s = mix(vec3(luma), s, 1.0 + uSaturation);                           // saturation as distance from gray
 
-  vec3 shown = gl_FragCoord.x < uSplitX ? t.rgb : clamp(s, 0.0, 1.0);   // before/after comparison
+  vec3 shown = gl_FragCoord.x < uSplitX ? original : clamp(s, 0.0, 1.0);   // before/after comparison
   if (uClip > 0.5) {                                                    // thresholds match core/histogram.ts
     float m = max(shown.r, max(shown.g, shown.b));
     if (m >= 0.995) shown = vec3(1.0, 0.1, 0.1);
     else if (m <= 0.005) shown = vec3(0.1, 0.3, 1.0);
   }
-  o = vec4(mix(vec3(0.11), shown, t.a), 1.0);                          // transparent PNGs show the stage color
+  o = vec4(mix(uBackground, shown, t.a), 1.0);                          // transparent PNGs show the stage color
 }`;

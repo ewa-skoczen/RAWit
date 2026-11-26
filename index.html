@@ -16,6 +16,7 @@
         <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
         <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
       </div>
+      <button id="export" title="Export (Ctrl+E)">Export</button>
       <span class="sp"></span>
       <div class="seg" role="group" aria-label="Compare">
         <button id="before" aria-pressed="false" title="Show original (\)">Before</button>
@@ -35,7 +36,7 @@
       <canvas id="gl" aria-label="Photo preview"></canvas>
       <div id="empty">
         <h1 id="empty-title">Drop a photo here</h1>
-        <p id="empty-text">JPG, PNG or WebP. RAW support arrives in stage 7.</p>
+        <p id="empty-text">JPG, PNG, WebP or RAW (CR2, NEF, ARW, DNG and more).</p>
       </div>
       <span id="beforeTag" class="tag" hidden>Before</span>
       <div id="divider" hidden role="separator" aria-label="Before and after divider">
@@ -49,6 +50,10 @@
         <div class="head"><h2>Histogram</h2><button id="clipping" aria-pressed="false" title="Show clipped areas (J)">Clipping</button></div>
         <canvas id="histogram" aria-label="Histogram"></canvas>
       </section>
+      <details class="group" id="rawGroup" open hidden>
+        <summary>Camera</summary>
+        <dl id="rawInfo" class="info"></dl>
+      </details>
       <details class="group" open>
         <summary>Presets</summary>
         <div id="presets"></div>
@@ -84,12 +89,35 @@
       <dt><kbd>\</kbd></dt><dd>Show the original (before)</dd>
       <dt><kbd>Y</kbd></dt><dd>Split before and after</dd>
       <dt><kbd>J</kbd></dt><dd>Show clipped highlights (red) and shadows (blue)</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>E</kbd></dt><dd>Export the photo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
       <dt><kbd>?</kbd></dt><dd>Show this list</dd>
     </dl>
     <p class="hint">Scroll to zoom, drag to pan, double-click the photo to switch between fit and 100%.</p>
     <form method="dialog"><button class="primary">Close</button></form>
+  </dialog>
+  <dialog id="exportDialog">
+    <form id="exportForm">
+      <h2>Export</h2>
+      <label class="field">File name <input id="exportName" type="text" maxlength="80"></label>
+      <fieldset>
+        <legend>Format</legend>
+        <label><input type="radio" name="format" value="jpeg" checked> JPG</label>
+        <label><input type="radio" name="format" value="png"> PNG</label>
+      </fieldset>
+      <label class="field" id="qualityField">
+        <span class="line">Quality <output id="qualityOut">92</output></span>
+        <input id="exportQuality" type="range" min="50" max="100" value="92">
+      </label>
+      <label class="field">Long edge (px) <input id="exportEdge" type="number" min="16" step="1"></label>
+      <p class="hint" id="exportSummary"></p>
+      <progress id="exportProgress" max="1" value="0" hidden></progress>
+      <div class="actions">
+        <button type="button" id="exportCancel">Cancel</button>
+        <button type="submit" class="primary" id="exportStart">Export</button>
+      </div>
+    </form>
   </dialog>
   <script type="module" src="/src/main.ts"></script>
 </body>

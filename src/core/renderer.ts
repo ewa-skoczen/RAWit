@@ -5,14 +5,38 @@ import type { View } from './view';
 
 const UNIFORM_NAMES = [
   'uImg', 'uCenter', 'uZoom', 'uView', 'uTex',
-  'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uSplitX', 'uClip',
+  'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
 
 /** Longest side of the small offscreen render used to compute the histogram. */
 const HISTOGRAM_SIZE = 256;
 
-interface HistogramTarget {
+const PREVIEW_BACKGROUND: readonly [number, number, number] = [0.11, 0.11, 0.11];
+/** Exported images are opaque: transparent areas are flattened onto white. */
+const EXPORT_BACKGROUND: readonly [number, number, number] = [1, 1, 1];
+/** Roughly how many pixels one export band holds. It bounds GPU and CPU memory use. */
+const BAND_PIXELS = 4_000_000;
+/** Pixels converted and uploaded per step when sending RAW data to the GPU. */
+const UPLOAD_BAND_PIXELS = 1_000_000;
+
+/** Linear RGB samples, such as decoded RAW data. */
+export interface LinearImage {
+  data: ArrayLike<number>;
+  width: number;
+  height: number;
+  channels: number;
+  maxValue: number;
+}
+
+export interface ExportBandOptions {
+  signal?: AbortSignal;
+  onProgress?: (fraction: number) => void;
+  /** Receives RGBA pixels of rows y to y + rows. Rows are bottom to top, as WebGL returns them. */
+  onBand: (pixels: Uint8Array, y: number, rows: number) => void;
+}
+
+interface RenderTarget {
   framebuffer: WebGLFramebuffer;
   texture: WebGLTexture;
   width: number;
@@ -28,7 +52,10 @@ export class Renderer {
   private readonly vao: WebGLVertexArrayObject | null;
   private readonly uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
   private texture: WebGLTexture | null = null;
-  private target: HistogramTarget | null = null;
+  /** True when the current texture holds linear light (RAW) instead of sRGB-encoded values. */
+  private linearInput = false;
+  private readonly floatMipmaps: boolean;
+  private target: RenderTarget | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
@@ -38,6 +65,8 @@ export class Renderer {
     this.program = this.createProgram(VERT, FRAG);
     for (const name of UNIFORM_NAMES) this.uniforms[name] = gl.getUniformLocation(this.program, name);
     this.vao = gl.createVertexArray();
+    // Float color buffers let us generate mipmaps for 16-bit float textures (RAW data).
+    this.floatMipmaps = gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null;
   }
 
   setImage(bitmap: ImageBitmap): void {
@@ -51,6 +80,53 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.linearInput = false;
+  }
+
+  /**
+   * Uploads linear RGB pixels (RAW data) as a 16-bit float texture, a band at a time so the page can
+   * breathe. The new texture replaces the current one only when the upload is complete.
+   */
+  async setLinearImage(image: LinearImage): Promise<void> {
+    const { gl } = this;
+    const { data, width, height, channels, maxValue } = image;
+    if (width > this.maxTextureSize || height > this.maxTextureSize) {
+      throw new Error(`The image (${width}×${height}) is larger than this GPU supports (${this.maxTextureSize} px).`);
+    }
+    const texture = gl.createTexture();
+    if (!texture) throw new Error('Could not create a texture.');
+    const levels = this.floatMipmaps ? Math.floor(Math.log2(Math.max(width, height))) + 1 : 1;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, width, height);
+
+    const bandRows = Math.max(1, Math.floor(UPLOAD_BAND_PIXELS / width));
+    const band = new Float32Array(width * Math.min(bandRows, height) * 4);
+    const scale = 1 / maxValue;
+    for (let y = 0; y < height; y += bandRows) {
+      const rows = Math.min(bandRows, height - y);
+      let source = y * width * channels;
+      let target = 0;
+      for (let i = 0; i < rows * width; i++, source += channels) {
+        const red = data[source] * scale;
+        band[target++] = red;
+        band[target++] = channels > 1 ? data[source + 1] * scale : red;
+        band[target++] = channels > 2 ? data[source + 2] * scale : red;
+        band[target++] = 1;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, texture); // other code may have bound something else while we yielded
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, width, rows, gl.RGBA, gl.FLOAT, band);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (levels > 1) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (this.texture) gl.deleteTexture(this.texture);
+    this.texture = texture;
+    this.linearInput = true;
   }
 
   /** Matches the drawing buffer to the element size and the screen pixel density. */
@@ -102,8 +178,41 @@ export class Renderer {
     return computeHistogram(target.pixels);
   }
 
+  /**
+   * Renders the edited image at width × height in horizontal bands and hands each band to
+   * `onBand`. Between bands it yields to the browser, so the page stays responsive and a
+   * progress bar can update. Throws an AbortError when the signal is aborted.
+   */
+  async exportImage(view: View, params: EditParams, width: number, height: number, options: ExportBandOptions): Promise<void> {
+    if (!this.texture || !view.hasImage) throw new Error('There is no image to export.');
+    const { gl } = this;
+    const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)));
+    const target = this.createTarget(width, bandRows);
+    const scale = width / view.imageWidth; // output pixels per image pixel
+    try {
+      for (let y = 0; y < height; y += bandRows) {
+        options.signal?.throwIfAborted();
+        const rows = Math.min(bandRows, height - y);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.viewport(0, 0, width, rows);
+        this.prepare(params, -1, false, EXPORT_BACKGROUND);
+        // Center the "camera" on this band so output rows y to y + rows fill the target exactly.
+        this.setView(view.imageWidth, view.imageHeight, view.imageWidth / 2, (y + rows / 2) / scale, scale, width, rows);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.readPixels(0, 0, width, rows, gl.RGBA, gl.UNSIGNED_BYTE, target.pixels);
+        options.onBand(target.pixels, y, rows);
+        options.onProgress?.((y + rows) / height);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      this.deleteTarget(target);
+    }
+  }
+
   /** Binds the program, the image texture and the edit uniforms shared by every draw. */
-  private prepare(params: EditParams, splitX: number, clip: boolean): void {
+  private prepare(params: EditParams, splitX: number, clip: boolean, background = PREVIEW_BACKGROUND): void {
     const { gl, uniforms: u } = this;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
@@ -116,6 +225,8 @@ export class Renderer {
     gl.uniform1f(u.uVignette, params.vignette / 100);
     gl.uniform1f(u.uSplitX, splitX);
     gl.uniform1f(u.uClip, clip ? 1 : 0);
+    gl.uniform3f(u.uBackground, background[0], background[1], background[2]);
+    gl.uniform1f(u.uLinearInput, this.linearInput ? 1 : 0);
   }
 
   private setView(imgW: number, imgH: number, cx: number, cy: number, zoom: number, viewW: number, viewH: number): void {
@@ -126,16 +237,19 @@ export class Renderer {
     gl.uniform2f(u.uView, viewW, viewH);
   }
 
-  private ensureTarget(width: number, height: number): HistogramTarget {
+  private ensureTarget(width: number, height: number): RenderTarget {
     if (this.target && this.target.width === width && this.target.height === height) return this.target;
+    if (this.target) this.deleteTarget(this.target);
+    this.target = this.createTarget(width, height);
+    return this.target;
+  }
+
+  /** An offscreen framebuffer with a CPU-side buffer for reading its pixels back. */
+  private createTarget(width: number, height: number): RenderTarget {
     const { gl } = this;
-    if (this.target) {
-      gl.deleteFramebuffer(this.target.framebuffer);
-      gl.deleteTexture(this.target.texture);
-    }
     const texture = gl.createTexture();
     const framebuffer = gl.createFramebuffer();
-    if (!texture || !framebuffer) throw new Error('Could not create the histogram render target.');
+    if (!texture || !framebuffer) throw new Error('Could not create an offscreen render target.');
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -143,8 +257,12 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.target = { framebuffer, texture, width, height, pixels: new Uint8Array(width * height * 4) };
-    return this.target;
+    return { framebuffer, texture, width, height, pixels: new Uint8Array(width * height * 4) };
+  }
+
+  private deleteTarget(target: RenderTarget): void {
+    this.gl.deleteFramebuffer(target.framebuffer);
+    this.gl.deleteTexture(target.texture);
   }
 
   private compile(type: number, source: string): WebGLShader {

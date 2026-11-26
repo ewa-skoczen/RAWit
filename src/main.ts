@@ -1,18 +1,25 @@
 import './style.css';
 import { Renderer } from './core/renderer';
 import { View } from './core/view';
+import { exportToBlob } from './export/export-image';
+import { download } from './lib/download';
 import { el } from './lib/dom';
 import { makeTestImage } from './lib/test-image';
+import { extractEmbeddedPreview, findJpegStarts } from './raw/embedded-preview';
+import { RAW_EXTENSIONS, isRawFile } from './raw/is-raw';
+import { decodeRaw } from './raw/libraw';
 import { EditHistory } from './state/edit-history';
 import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
 import { deletePreset, listPresets, savePreset } from './state/presets';
 import { parseEdit, serializeEdit } from './state/serialize';
 import { createCompare } from './ui/compare';
+import { createExportDialog } from './ui/export-dialog';
 import { createHistogramView } from './ui/histogram';
 import { createHistoryPanel } from './ui/history-panel';
 import { createPanel } from './ui/panel';
 import { createPresetsPanel } from './ui/presets';
+import { showRawInfo } from './ui/raw-info';
 import { attachViewportControls } from './ui/viewport-controls';
 
 const TEST_IMAGE_ID = 'test-image';
@@ -137,12 +144,7 @@ async function removePreset(id: string): Promise<void> {
 
 /* Export and import of edits as a small JSON file */
 el('exportEdits').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([serializeEdit(editHistory.current)], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${imageName}.rawit.json`;
-  link.click();
-  URL.revokeObjectURL(url);
+  download(new Blob([serializeEdit(editHistory.current)], { type: 'application/json' }), `${imageName}.rawit.json`);
 });
 const importInput = el<HTMLInputElement>('importFile');
 el('importEdits').addEventListener('click', () => importInput.click());
@@ -155,58 +157,150 @@ importInput.addEventListener('change', async () => {
   else say('That file is not a RAWit edit file.');
 });
 
+/* Opening photos */
+interface PhotoInfo {
+  name: string;
+  width: number;
+  height: number;
+  textureWidth: number;
+  textureHeight: number;
+  /** Extra detail for the status bar, such as "RAW, decoded in 2.1 s". */
+  label?: string;
+}
+
+/** Makes the image already uploaded to the renderer the current one: view and status bar. */
+function showPhoto(photo: PhotoInfo): void {
+  if (!renderer) return;
+  view.resize(canvas.clientWidth, canvas.clientHeight);
+  view.setImage(photo.width, photo.height);
+  el('empty').style.display = 'none';
+  const megapixels = ((photo.width * photo.height) / 1e6).toFixed(1);
+  el('info').textContent = `${photo.name}, ${photo.width}×${photo.height} px (${megapixels} MP)${photo.label ? `, ${photo.label}` : ''}`;
+  el('tex').textContent = photo.textureWidth !== photo.width
+    ? `Texture ${photo.textureWidth}×${photo.textureHeight} (downscaled to the ${renderer.maxTextureSize} px GPU limit)`
+    : `Texture ${photo.textureWidth}×${photo.textureHeight}, GPU limit ${renderer.maxTextureSize} px`;
+}
+
+/** Switches editing to this photo: restores its saved edits or starts a fresh history. */
+async function beginEditing(id: string, name: string): Promise<void> {
+  imageId = id;
+  imageName = name.replace(/\.[^.]+$/, '');
+  const saved = await loadEdits(id);
+  if (saved) editHistory.restore(saved);
+  else editHistory.reset(defaultParams());
+}
+
+/** Remembers the photo so a reload can bring it back together with its edits. */
+function remember(id: string, name: string, blob?: Blob): void {
+  if (blob) void saveSession({ id, name, blob, lastModified: blob instanceof File ? blob.lastModified : Date.now() });
+  else if (id === TEST_IMAGE_ID) void saveSession({ id, name, blob: null, lastModified: 0 });
+}
+
 /**
- * Loads a file or canvas. EXIF orientation is applied, and images above the GPU
- * texture limit are downscaled (full-quality tiling arrives with export in stage 6).
- * Edits are restored by image id, so reopening the same file brings its history back.
+ * Decodes an image the browser understands. EXIF orientation is applied, and images above the GPU
+ * texture limit are downscaled (the export renders at that limit too).
  */
+async function decodeBitmap(source: ImageBitmapSource): Promise<{ bitmap: ImageBitmap; width: number; height: number }> {
+  if (!renderer) throw new Error('No renderer.');
+  const options: ImageBitmapOptions = { imageOrientation: 'from-image', premultiplyAlpha: 'none' };
+  const bitmap = await createImageBitmap(source, options);
+  const { width, height } = bitmap;
+  const largest = Math.max(width, height);
+  if (largest <= renderer.maxTextureSize) return { bitmap, width, height };
+  const scale = renderer.maxTextureSize / largest;
+  const small = await createImageBitmap(bitmap, {
+    ...options,
+    resizeWidth: Math.floor(width * scale),
+    resizeHeight: Math.floor(height * scale),
+    resizeQuality: 'high',
+  });
+  bitmap.close();
+  return { bitmap: small, width, height };
+}
+
+/** Loads a JPG, PNG or WebP file (or a canvas). */
 async function load(source: ImageBitmapSource, name: string, id: string, blob?: Blob): Promise<void> {
   if (!renderer) return;
   try {
     el('info').textContent = 'Loading…';
-    const options: ImageBitmapOptions = { imageOrientation: 'from-image', premultiplyAlpha: 'none' };
-    let bitmap = await createImageBitmap(source, options);
-    const { width, height } = bitmap;
-    const largest = Math.max(width, height);
-    if (largest > renderer.maxTextureSize) {
-      const scale = renderer.maxTextureSize / largest;
-      const small = await createImageBitmap(bitmap, {
-        ...options,
-        resizeWidth: Math.floor(width * scale),
-        resizeHeight: Math.floor(height * scale),
-        resizeQuality: 'high',
-      });
-      bitmap.close();
-      bitmap = small;
-    }
+    const { bitmap, width, height } = await decodeBitmap(source);
     const textureWidth = bitmap.width;
     const textureHeight = bitmap.height;
     renderer.setImage(bitmap);
     bitmap.close();
 
-    view.resize(canvas.clientWidth, canvas.clientHeight);
-    view.setImage(width, height);
-    imageId = id;
-    imageName = name.replace(/\.[^.]+$/, '');
-    const saved = await loadEdits(id);
-    if (saved) editHistory.restore(saved);
-    else editHistory.reset(defaultParams());
-
-    el('empty').style.display = 'none';
-    el('info').textContent = `${name}, ${width}×${height} px (${((width * height) / 1e6).toFixed(1)} MP)`;
-    el('tex').textContent = textureWidth !== width
-      ? `Texture ${textureWidth}×${textureHeight} (downscaled to the ${renderer.maxTextureSize} px GPU limit)`
-      : `Texture ${textureWidth}×${textureHeight}, GPU limit ${renderer.maxTextureSize} px`;
-    if (blob) void saveSession({ id, name, blob, lastModified: blob instanceof File ? blob.lastModified : Date.now() });
-    else if (id === TEST_IMAGE_ID) void saveSession({ id, name, blob: null, lastModified: 0 });
+    showRawInfo(null);
+    showPhoto({ name, width, height, textureWidth, textureHeight });
+    await beginEditing(id, name);
+    remember(id, name, blob);
     onParamsChanged();
   } catch (error) {
     if (!view.hasImage) el('info').textContent = 'No photo';
-    say('Could not decode this file. Browsers can’t read RAW formats, that comes in stage 7.');
+    say('Could not decode this file.');
     console.error(error);
   }
 }
-const openFile = (file: File): void => { void load(file, file.name, fileId(file), file); };
+
+/**
+ * Loads a RAW file in two steps: the embedded JPEG preview appears almost at once, then it is
+ * replaced by the full 16-bit decode from LibRaw as soon as that finishes.
+ */
+async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
+  if (!renderer) return;
+  const name = file.name;
+  let editing: Promise<void> | null = null;
+  const startEditing = (): Promise<void> => (editing ??= beginEditing(id, name));
+  let previewShown = false;
+  let fullShown = false;
+
+  try {
+    el('info').textContent = 'Reading RAW…';
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const previewStarts = findJpegStarts(bytes); // must run before the decoder takes over the buffer
+    const decoding = decodeRaw(bytes);
+
+    const preview = extractEmbeddedPreview(file, previewStarts).then(async (bitmap) => {
+      if (!bitmap) return;
+      if (fullShown) { bitmap.close(); return; }
+      renderer.setImage(bitmap);
+      showPhoto({
+        name, width: bitmap.width, height: bitmap.height, textureWidth: bitmap.width, textureHeight: bitmap.height,
+        label: 'embedded preview, decoding RAW…',
+      });
+      bitmap.close();
+      previewShown = true;
+      await startEditing();
+      onParamsChanged();
+    }).catch((error: unknown) => console.warn('[RAWit] Could not show the embedded preview.', error));
+
+    const raw = await decoding;
+    fullShown = true;
+    await preview; // make sure the preview step is finished before replacing its texture
+    await renderer.setLinearImage(raw);
+    showPhoto({
+      name, width: raw.width, height: raw.height, textureWidth: raw.width, textureHeight: raw.height,
+      label: `RAW, decoded in ${raw.seconds.toFixed(1)} s`,
+    });
+    showRawInfo(raw.info, [['Size', `${raw.width} × ${raw.height}`], ['Decoded in', `${raw.seconds.toFixed(1)} s`]]);
+    await startEditing();
+    if (save) remember(id, name, file);
+    onParamsChanged();
+  } catch (error) {
+    console.error(error);
+    if (previewShown) {
+      el('info').textContent = `${name}, embedded preview only`;
+      say('Could not decode the full RAW data, so the embedded preview is shown. Details are in the console.', 7000);
+    } else {
+      if (!view.hasImage) el('info').textContent = 'No photo';
+      say('Could not decode this RAW file. Details are in the console.', 7000);
+    }
+  }
+}
+
+function openFile(file: File): void {
+  if (isRawFile(file.name)) void loadRaw(file, fileId(file), true);
+  else void load(file, file.name, fileId(file), file);
+}
 
 /** Brings back the last photo and its edits after a reload. */
 async function restoreSession(): Promise<void> {
@@ -214,7 +308,8 @@ async function restoreSession(): Promise<void> {
   if (!session) return;
   if (session.blob) {
     const file = new File([session.blob], session.name, { type: session.blob.type, lastModified: session.lastModified });
-    await load(file, session.name, session.id);
+    if (isRawFile(file.name)) await loadRaw(file, session.id, false);
+    else await load(file, session.name, session.id);
   } else if (session.id === TEST_IMAGE_ID) {
     await load(makeTestImage(), session.name, TEST_IMAGE_ID);
   }
@@ -248,14 +343,32 @@ el('split').addEventListener('click', () => compare.toggle('split'));
 const help = el<HTMLDialogElement>('help');
 el('helpBtn').addEventListener('click', () => help.showModal());
 
+/* Export the photo at full or reduced size */
+const exportDialog = createExportDialog(async (request, onProgress, signal) => {
+  if (!renderer) return;
+  const blob = await exportToBlob(renderer, view, editHistory.current, request, onProgress, signal);
+  download(blob, `${request.name}.${request.format === 'jpeg' ? 'jpg' : 'png'}`);
+});
+function openExport(): void {
+  if (!renderer || !view.hasImage) { say('Open a photo first.'); return; }
+  exportDialog.open({
+    name: `${imageName}-edited`,
+    width: view.imageWidth,
+    height: view.imageHeight,
+    maxEdge: Math.min(Math.max(view.imageWidth, view.imageHeight), renderer.maxTextureSize),
+  });
+}
+el('export').addEventListener('click', openExport);
+
 window.addEventListener('keydown', (e) => {
   // Text and number fields keep their own typing and undo behavior; sliders do not.
   const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range';
-  if (typing || help.open || e.altKey) return;
+  if (typing || e.altKey || document.querySelector('dialog[open]')) return;
   const key = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) {
     if (key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     else if (key === 'y') { e.preventDefault(); redo(); }
+    else if (key === 'e') { e.preventDefault(); openExport(); }
     return;
   }
   if (key === '\\') compare.toggle('before');
@@ -267,6 +380,8 @@ window.addEventListener('keydown', (e) => {
 
 /* Loading: file picker, drag and drop, test image */
 const fileInput = el<HTMLInputElement>('file');
+// RAW files have no common MIME type, so the picker needs their extensions spelled out.
+fileInput.accept = ['image/*', ...RAW_EXTENSIONS.map((extension) => `.${extension}`)].join(',');
 el('open').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
