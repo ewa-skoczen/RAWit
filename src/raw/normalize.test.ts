@@ -42,6 +42,16 @@ describe('extractInfo', () => {
       .toEqual({ camera: 'Nikon D850', iso: 'ISO 64' });
   });
 
+  it('reads the metadata of a real Sony A6700 file', () => {
+    expect(extractInfo({
+      camera_make: 'Sony', camera_model: 'ILCE-6700', iso_speed: 1250, aperture: 5.599999904632568,
+      focal_len: 121, shutter: 0.00039999998989515007, lens: { Lens: 'E 70-350mm F4.5-6.3 G OSS', MinFocal: 70 },
+    })).toEqual({
+      camera: 'Sony ILCE-6700', lens: 'E 70-350mm F4.5-6.3 G OSS', iso: 'ISO 1250',
+      shutter: '1/2500 s', aperture: 'f/5.6', focalLength: '121 mm',
+    });
+  });
+
   it('returns an empty object when nothing is known', () => {
     expect(extractInfo({})).toEqual({});
     expect(extractInfo(null)).toEqual({});

@@ -2,7 +2,7 @@ import LibRaw from 'libraw-wasm';
 import { extractInfo, normalizeImage, type RawInfo, type RawPixels } from './normalize';
 
 /**
- * Stage 7 lets LibRaw do the heavy lifting: demosaicing, camera white balance and the camera color
+ * From stage 7 on, LibRaw do the heavy lifting: demosaicing, camera white balance and the camera color
  * matrix. The output is linear (no gamma curve) 16-bit RGB in sRGB primaries, so the shader can
  * apply its own display curve. Stage 8 replaces this with RAWit's own pipeline.
  */
@@ -12,6 +12,7 @@ const SETTINGS: Record<string, unknown> = {
   outputBps: 16,
   gamm: [1, 1],      // linear output
   userQual: 3,       // AHD demosaicing
+  noAutoBright: true, // keep the highlight headroom: the shader handles brightness and the roll-off
 };
 
 export interface DecodedRaw extends RawPixels {

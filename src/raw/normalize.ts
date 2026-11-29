@@ -14,6 +14,7 @@ export interface RawPixels {
 
 export interface RawInfo {
   camera?: string;
+  lens?: string;
   iso?: string;
   shutter?: string;
   aperture?: string;
@@ -88,6 +89,7 @@ export function extractInfo(meta: unknown): RawInfo {
   const make = asText(findValue(meta, ['camera_make', 'make', 'Make']));
   const model = asText(findValue(meta, ['camera_model', 'model', 'Model', 'normalized_model']));
   const camera = make && model && !model.toLowerCase().startsWith(make.toLowerCase()) ? `${make} ${model}` : (model ?? make);
+  const lens = asText(findValue(meta, ['Lens', 'lens_name', 'LensName']));
   const iso = asNumber(findValue(meta, ['iso_speed', 'iso', 'ISO', 'isoSpeed']));
   const aperture = asNumber(findValue(meta, ['aperture', 'fNumber', 'f_number']));
   const focal = asNumber(findValue(meta, ['focal_len', 'focalLength', 'focal_length']));
@@ -95,6 +97,7 @@ export function extractInfo(meta: unknown): RawInfo {
 
   const info: RawInfo = {};
   if (camera) info.camera = camera;
+  if (lens) info.lens = lens;
   if (iso) info.iso = `ISO ${Math.round(iso)}`;
   if (shutter) info.shutter = shutter;
   if (aperture) info.aperture = `f/${+aperture.toFixed(1)}`;

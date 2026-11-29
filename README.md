@@ -11,7 +11,8 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Smooth pan and zoom, including pinch gestures on touch screens
 - Fit to window and 100% pixel view
 - Non-destructive edits: the original image is never modified
-- Real-time GPU adjustments: exposure, contrast, temperature, saturation, vignette
+- Real-time GPU adjustments: exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, saturation, vignette
+- White balance as channel gains in linear light, and a base look for RAW (baseline exposure, highlight roll-off, gentle S-curve)
 - Live histogram (RGB and luminance) with a clipping overlay for blown highlights and crushed shadows
 - Undo/redo with a clickable history, built-in and custom presets, and export/import of edits as JSON
 - Edits and the last photo are remembered across reloads (IndexedDB)
@@ -58,7 +59,8 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - [x] Undo/redo history and presets
 - [x] Full-resolution export (JPG, PNG)
 - [x] RAW decoding with LibRaw compiled to WebAssembly
-- [ ] RAW pipeline: white balance, demosaicing, color matrices, tone curve
+- [x] RAW tone work: base curve, highlight recovery, tone sliders, linear-light white balance
+- [ ] RAW pipeline: own demosaicing and color matrices
 - [ ] Crop, tone curve, HSL and local masks
 - [ ] Photo library with thumbnails
 

@@ -2,7 +2,7 @@ import { el } from '../lib/dom';
 import type { RawInfo } from '../raw/normalize';
 
 const FIELDS: ReadonlyArray<readonly [keyof RawInfo, string]> = [
-  ['camera', 'Camera'], ['iso', 'ISO'], ['shutter', 'Shutter'], ['aperture', 'Aperture'], ['focalLength', 'Focal length'],
+  ['camera', 'Camera'], ['lens', 'Lens'], ['iso', 'ISO'], ['shutter', 'Shutter'], ['aperture', 'Aperture'], ['focalLength', 'Focal length'],
 ];
 
 /** Shows the Camera section for RAW files and hides it for everything else (pass null). */

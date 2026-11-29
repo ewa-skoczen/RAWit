@@ -5,7 +5,7 @@ import type { View } from './view';
 
 const UNIFORM_NAMES = [
   'uImg', 'uCenter', 'uZoom', 'uView', 'uTex',
-  'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
+  'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uTint', 'uHighlights', 'uShadows', 'uWhites', 'uBlacks', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
 
@@ -223,6 +223,11 @@ export class Renderer {
     gl.uniform1f(u.uSaturation, params.saturation / 100);
     gl.uniform1f(u.uTemperature, params.temperature / 100);
     gl.uniform1f(u.uVignette, params.vignette / 100);
+    gl.uniform1f(u.uTint, params.tint / 100);
+    gl.uniform1f(u.uHighlights, params.highlights / 100);
+    gl.uniform1f(u.uShadows, params.shadows / 100);
+    gl.uniform1f(u.uWhites, params.whites / 100);
+    gl.uniform1f(u.uBlacks, params.blacks / 100);
     gl.uniform1f(u.uSplitX, splitX);
     gl.uniform1f(u.uClip, clip ? 1 : 0);
     gl.uniform3f(u.uBackground, background[0], background[1], background[2]);

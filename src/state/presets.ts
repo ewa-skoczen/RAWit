@@ -18,8 +18,8 @@ const builtIn = (id: string, name: string, params: Partial<EditParams>): Preset 
 export const BUILT_IN_PRESETS: readonly Preset[] = [
   builtIn('warm-glow', 'Warm glow', { exposure: 0.2, contrast: 10, temperature: 25, saturation: 10, vignette: -20 }),
   builtIn('cool-matte', 'Cool matte', { contrast: -15, temperature: -25, saturation: -15 }),
-  builtIn('punchy', 'Punchy', { exposure: 0.1, contrast: 30, saturation: 25, vignette: -15 }),
-  builtIn('faded', 'Faded', { exposure: 0.3, contrast: -25, temperature: 8, saturation: -20 }),
+  builtIn('punchy', 'Punchy', { exposure: 0.1, contrast: 30, highlights: -15, shadows: 15, saturation: 25, vignette: -15 }),
+  builtIn('faded', 'Faded', { exposure: 0.3, contrast: -25, blacks: 30, temperature: 8, saturation: -20 }),
   builtIn('black-and-white', 'Black and white', { contrast: 20, saturation: -100 }),
 ];
 
