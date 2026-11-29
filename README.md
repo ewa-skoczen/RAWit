@@ -53,17 +53,17 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 
 ## Roadmap
 
-- [x] WebGL2 renderer with pan and zoom
-- [x] Edit parameters and GPU sliders
-- [x] Lightroom-style layout, before/after view and keyboard shortcuts
-- [x] Live histogram
-- [x] Undo/redo history and presets
-- [x] Full-resolution export (JPG, PNG)
-- [x] RAW decoding with LibRaw compiled to WebAssembly
-- [x] RAW tone work: base curve, highlight recovery, tone sliders, linear-light white balance
-- [x] RAW pipeline: own demosaicing and color matrices (Bayer sensors, GPU)
-- [ ] Crop, tone curve, HSL and local masks
+- [x] WebGL2 renderer, sliders, histogram, history, presets, export (v0.1)
+- [x] RAW decoding and own GPU RAW pipeline
+- [ ] Render graph with cached passes
+- [ ] Crop and straighten
+- [ ] Tone curve
+- [ ] HSL
+- [ ] Noise reduction (luminance, color, detail)
+- [ ] Layers: stack, opacity, blend modes, adjustment layers
+- [ ] Layer masks: brush, eraser, gradients, mask overlay
 - [ ] Photo library with thumbnails
+- [ ] Polish, demo and documentation
 
 ## Known limitations
 
