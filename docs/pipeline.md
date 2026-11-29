@@ -26,11 +26,21 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 
 The constants at the top of the fragment shader (`RAW_BASELINE_EV`, `RAW_KNEE`, `RAW_S_CURVE`, `RAW_SATURATION`) set the base look. They were chosen without calibration data, so adjust them to taste.
 
-## RAW input
+## RAW front end
 
-For RAW files LibRaw demosaics the sensor data, applies the camera white balance and color matrix, and returns linear 16-bit RGB in sRGB primaries, without auto-brightening so the highlight headroom survives. That data is uploaded as an RGBA16F texture.
+RAW files from Bayer sensors run through RAWit's own pass (`src/core/raw-frontend.ts`) before the steps above. It reads the sensor mosaic as an integer texture and, for every output pixel:
 
-Next stage: RAWit's own RAW front end (black level, white balance multipliers, demosaicing and the camera matrix in the shaders) replaces LibRaw's processing, and temperature and tint become a calibrated white balance.
+1. subtracts the black level and scales by the white level,
+2. demosaics with the Malvar-He-Cutler 5×5 filters (a bilinear-quality baseline with much less zippering; borders are mirrored by whole pixels so the color pattern stays intact),
+3. multiplies by the camera's as-shot white balance and clips at sensor saturation, so blown neutrals stay white instead of turning pink,
+4. applies the camera-to-sRGB matrix (LibRaw's `rgb_cam`, or one built from `cam_xyz` the way dcraw does it),
+5. rotates according to the orientation flag.
+
+The result is a 16-bit float texture of linear sRGB, so step 1 of the table above is skipped for it. Temperature and tint in step 2 are edits relative to the as-shot white balance.
+
+Files this pass cannot handle (X-Trans and other non-Bayer sensors, missing color data, GPUs without float render targets) use LibRaw's finished image instead, decoded without auto-brightening. `?raw=libraw` in the page address forces that route, which is a quick way to compare the two pipelines.
+
+Known limits: one black level for all channels, no highlight reconstruction, no lens corrections or noise reduction.
 
 ## Export
 

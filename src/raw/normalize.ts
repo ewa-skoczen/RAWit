@@ -22,8 +22,8 @@ export interface RawInfo {
 }
 
 type Rec = Record<string, unknown>;
-const isRecord = (value: unknown): value is Rec => typeof value === 'object' && value !== null;
-const isPixelArray = (value: unknown): value is Uint8Array | Uint16Array =>
+export const isRecord = (value: unknown): value is Rec => typeof value === 'object' && value !== null;
+export const isPixelArray = (value: unknown): value is Uint8Array | Uint16Array =>
   value instanceof Uint8Array || value instanceof Uint16Array;
 
 function pickNumber(sources: readonly Rec[], keys: readonly string[]): number | undefined {
@@ -65,7 +65,7 @@ export function normalizeImage(decoded: unknown, meta: unknown): RawPixels {
 }
 
 /** Looks for a key in an object and, a few levels down, in nested objects. */
-function findValue(source: unknown, keys: readonly string[], depth = 2): unknown {
+export function findValue(source: unknown, keys: readonly string[], depth = 2): unknown {
   if (!isRecord(source)) return undefined;
   for (const key of keys) if (key in source && source[key] !== null && source[key] !== '') return source[key];
   if (depth === 0) return undefined;

@@ -7,7 +7,7 @@ import { el } from './lib/dom';
 import { makeTestImage } from './lib/test-image';
 import { extractEmbeddedPreview, findJpegStarts } from './raw/embedded-preview';
 import { RAW_EXTENSIONS, isRawFile } from './raw/is-raw';
-import { decodeRaw } from './raw/libraw';
+import { decodeRawAuto, uploadRaw } from './raw/load-raw';
 import { EditHistory } from './state/edit-history';
 import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
@@ -257,7 +257,7 @@ async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
     el('info').textContent = 'Reading RAW…';
     const bytes = new Uint8Array(await file.arrayBuffer());
     const previewStarts = findJpegStarts(bytes); // must run before the decoder takes over the buffer
-    const decoding = decodeRaw(bytes);
+    const decoding = decodeRawAuto(bytes);
 
     const preview = extractEmbeddedPreview(file, previewStarts).then(async (bitmap) => {
       if (!bitmap) return;
@@ -273,15 +273,19 @@ async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
       onParamsChanged();
     }).catch((error: unknown) => console.warn('[RAWit] Could not show the embedded preview.', error));
 
-    const raw = await decoding;
+    const decoded = await decoding;
     fullShown = true;
     await preview; // make sure the preview step is finished before replacing its texture
-    await renderer.setLinearImage(raw);
+    const raw = await uploadRaw(renderer, decoded);
     showPhoto({
       name, width: raw.width, height: raw.height, textureWidth: raw.width, textureHeight: raw.height,
-      label: `RAW, decoded in ${raw.seconds.toFixed(1)} s`,
+      label: `RAW, ${raw.pipeline} pipeline, decoded in ${raw.seconds.toFixed(1)} s`,
     });
-    showRawInfo(raw.info, [['Size', `${raw.width} × ${raw.height}`], ['Decoded in', `${raw.seconds.toFixed(1)} s`]]);
+    showRawInfo(raw.info, [
+      ['Size', `${raw.width} × ${raw.height}`],
+      ['Pipeline', raw.pipeline === 'RAWit' ? 'RAWit shaders' : 'LibRaw (fallback)'],
+      ['Decoded in', `${raw.seconds.toFixed(1)} s`],
+    ]);
     await startEditing();
     if (save) remember(id, name, file);
     onParamsChanged();

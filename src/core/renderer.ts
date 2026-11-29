@@ -1,5 +1,7 @@
 import type { EditParams } from '../state/edit-params';
 import { computeHistogram, type Histogram } from './histogram';
+import type { RawMosaic } from '../raw/mosaic';
+import { FRONT_FRAG, FRONT_VERT } from './raw-frontend';
 import { FRAG, VERT } from './shaders';
 import type { View } from './view';
 
@@ -55,6 +57,7 @@ export class Renderer {
   /** True when the current texture holds linear light (RAW) instead of sRGB-encoded values. */
   private linearInput = false;
   private readonly floatMipmaps: boolean;
+  private frontEnd: { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> } | null = null;
   private target: RenderTarget | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
@@ -127,6 +130,97 @@ export class Renderer {
     if (this.texture) gl.deleteTexture(this.texture);
     this.texture = texture;
     this.linearInput = true;
+  }
+
+  /**
+   * RAWit's own RAW front end. Uploads the sensor mosaic and runs a shader pass over it: black level,
+   * demosaicing, as-shot white balance, camera matrix and orientation. The result is linear sRGB in a
+   * 16-bit float texture, the same kind of data setLinearImage takes, so the develop shader is unchanged.
+   * Throws when the GPU cannot do this, and the caller then falls back to LibRaw's image.
+   */
+  async setMosaicImage(mosaic: RawMosaic): Promise<{ width: number; height: number }> {
+    const { gl } = this;
+    if (!this.floatMipmaps) throw new Error('This GPU cannot render to 16-bit float textures.');
+    const turned = mosaic.flip === 5 || mosaic.flip === 6;
+    const width = turned ? mosaic.height : mosaic.width;
+    const height = turned ? mosaic.width : mosaic.height;
+    if (Math.max(width, height, mosaic.rawWidth, mosaic.rawHeight) > this.maxTextureSize) {
+      throw new Error(`The sensor data is larger than this GPU supports (${this.maxTextureSize} px).`);
+    }
+
+    if (!this.frontEnd) {
+      const program = this.createProgram(FRONT_VERT, FRONT_FRAG);
+      const uniforms: Record<string, WebGLUniformLocation | null> = {};
+      for (const name of ['uRaw', 'uOrigin', 'uSize', 'uBlack', 'uScale', 'uCfa', 'uWb', 'uMatrix', 'uFlip']) {
+        uniforms[name] = gl.getUniformLocation(program, name);
+      }
+      this.frontEnd = { program, uniforms };
+    }
+    const { program, uniforms: u } = this.frontEnd;
+
+    const source = gl.createTexture();
+    const output = gl.createTexture();
+    const framebuffer = gl.createFramebuffer();
+    let kept = false;
+    try {
+      if (!source || !output || !framebuffer) throw new Error('Could not create the textures for the RAW pass.');
+
+      // The mosaic is an integer texture, read exactly with texelFetch, so no filtering is possible or wanted.
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, mosaic.rawWidth, mosaic.rawHeight, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, mosaic.data);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+      const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
+      gl.bindTexture(gl.TEXTURE_2D, output);
+      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, width, height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, output, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error('The RAW render target is not supported on this GPU.');
+      }
+
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(program);
+      gl.bindVertexArray(this.vao);
+      gl.bindTexture(gl.TEXTURE_2D, source); // the output must not be bound for reading while it is rendered to
+      gl.uniform1i(u.uRaw, 0);
+      gl.uniform2i(u.uOrigin, mosaic.left, mosaic.top);
+      gl.uniform2i(u.uSize, mosaic.width, mosaic.height);
+      gl.uniform1f(u.uBlack, mosaic.black);
+      gl.uniform1f(u.uScale, 1 / (mosaic.white - mosaic.black));
+      gl.uniform4i(u.uCfa, ...mosaic.cfa);
+      gl.uniform3f(u.uWb, ...mosaic.whiteBalance);
+      const m = mosaic.matrix; // GLSL matrices are column-major, the matrix here is row-major
+      gl.uniformMatrix3fv(u.uMatrix, false, [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
+      gl.uniform1i(u.uFlip, mosaic.flip);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+      gl.bindTexture(gl.TEXTURE_2D, output);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (this.texture) gl.deleteTexture(this.texture);
+      this.texture = output;
+      this.linearInput = true;
+      kept = true;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      if (source) gl.deleteTexture(source); // the mosaic is not needed any more once the pass is queued
+      if (framebuffer) gl.deleteFramebuffer(framebuffer);
+      if (output && !kept) gl.deleteTexture(output);
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    return { width, height };
   }
 
   /** Matches the drawing buffer to the element size and the screen pixel density. */

@@ -7,7 +7,8 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 ## Features
 
 - Open photos with a file picker or drag and drop: JPG, PNG, WebP and RAW (any format LibRaw reads, such as CR2, CR3, NEF, ARW, DNG, RAF)
-- RAW files show their embedded preview instantly, then switch to the full 16-bit decode, with camera details in a side panel
+- RAW files show their embedded preview instantly, then switch to the full-quality decode, with camera details in a side panel
+- Own RAW pipeline in shaders: demosaicing (Malvar-He-Cutler), as-shot white balance, camera color matrix and orientation, all on the GPU
 - Smooth pan and zoom, including pinch gestures on touch screens
 - Fit to window and 100% pixel view
 - Non-destructive edits: the original image is never modified
@@ -60,13 +61,14 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - [x] Full-resolution export (JPG, PNG)
 - [x] RAW decoding with LibRaw compiled to WebAssembly
 - [x] RAW tone work: base curve, highlight recovery, tone sliders, linear-light white balance
-- [ ] RAW pipeline: own demosaicing and color matrices
+- [x] RAW pipeline: own demosaicing and color matrices (Bayer sensors, GPU)
 - [ ] Crop, tone curve, HSL and local masks
 - [ ] Photo library with thumbnails
 
 ## Known limitations
 
-- RAW files are decoded by LibRaw with default processing (camera white balance, linear output). RAWit's own RAW pipeline is next on the roadmap.
+- RAW files from Bayer sensors go through RAWit's own GPU pipeline (black level, Malvar-He-Cutler demosaicing, as-shot white balance, camera matrix). Other sensors (such as Fujifilm X-Trans) and GPUs without float render targets fall back to LibRaw's processing. Open the page with `?raw=libraw` to force the fallback and compare the two.
+- The own pipeline uses one black level for all channels and clips highlights at sensor saturation. Highlight reconstruction is not implemented.
 - The embedded preview of a portrait RAW can appear rotated for a moment, until the full decode replaces it.
 - Images larger than the GPU texture limit are downscaled, for preview and for export. Tiled rendering is not implemented.
 - Export does not carry over metadata (EXIF, ICC profile) and flattens transparency onto white.
