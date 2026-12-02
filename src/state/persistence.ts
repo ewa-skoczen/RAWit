@@ -1,6 +1,6 @@
-import type { EditParams } from './edit-params';
+import type { EditState } from './edit-state';
 import type { HistorySnapshot } from './edit-history';
-import { sanitizeParams } from './serialize';
+import { sanitizeState } from './edit-state';
 import { kvGet, kvSet } from './storage';
 
 /** The last opened photo, so a reload can bring it back together with its edits. */
@@ -14,16 +14,16 @@ export interface SavedSession {
 
 /* Storage is a convenience, never a requirement: every function here swallows storage errors. */
 
-export async function saveEdits(imageId: string, snapshot: HistorySnapshot<EditParams>): Promise<void> {
+export async function saveEdits(imageId: string, snapshot: HistorySnapshot<EditState>): Promise<void> {
   try { await kvSet('edits', imageId, snapshot); } catch { /* quota or private mode */ }
 }
 
-export async function loadEdits(imageId: string): Promise<HistorySnapshot<EditParams> | null> {
+export async function loadEdits(imageId: string): Promise<HistorySnapshot<EditState> | null> {
   try {
     const raw = await kvGet<HistorySnapshot<unknown>>('edits', imageId);
     if (!raw || !Array.isArray(raw.entries) || raw.entries.length === 0) return null;
     return {
-      entries: raw.entries.map((entry) => ({ label: String(entry.label), state: sanitizeParams(entry.state) })),
+      entries: raw.entries.map((entry) => ({ label: String(entry.label), state: sanitizeState(entry.state) })),
       index: Number(raw.index) || 0,
     };
   } catch {

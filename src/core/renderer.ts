@@ -1,6 +1,8 @@
 import type { EditParams } from '../state/edit-params';
 import { computeHistogram, type Histogram } from './histogram';
 import type { RawMosaic } from '../raw/mosaic';
+import { emptyLocalAdjustments, type LocalAdjustments } from './local-adjustments';
+import { MaskAtlas } from './mask-atlas';
 import { FRONT_FRAG, FRONT_VERT } from './raw-frontend';
 import { FRAG, VERT } from './shaders';
 import type { View } from './view';
@@ -8,6 +10,7 @@ import type { View } from './view';
 const UNIFORM_NAMES = [
   'uImg', 'uCenter', 'uZoom', 'uView', 'uTex',
   'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uTint', 'uHighlights', 'uShadows', 'uWhites', 'uBlacks', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
+  'uMasks', 'uMaskAmount', 'uMaskInvert', 'uMaskDelta', 'uMaskOverlay',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
 
@@ -57,6 +60,9 @@ export class Renderer {
   /** True when the current texture holds linear light (RAW) instead of sRGB-encoded values. */
   private linearInput = false;
   private readonly floatMipmaps: boolean;
+  /** The masks of the current photo. Painting into it is how brush strokes reach the GPU. */
+  readonly masks: MaskAtlas;
+  private local: LocalAdjustments = emptyLocalAdjustments();
   private frontEnd: { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> } | null = null;
   private target: RenderTarget | null = null;
 
@@ -70,6 +76,7 @@ export class Renderer {
     this.vao = gl.createVertexArray();
     // Float color buffers let us generate mipmaps for 16-bit float textures (RAW data).
     this.floatMipmaps = gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null;
+    this.masks = new MaskAtlas(gl);
   }
 
   setImage(bitmap: ImageBitmap): void {
@@ -223,6 +230,11 @@ export class Renderer {
     return { width, height };
   }
 
+  /** Sets the mask opacities and parameter offsets the develop shader applies. */
+  setLocalAdjustments(local: LocalAdjustments): void {
+    this.local = local;
+  }
+
   /** Matches the drawing buffer to the element size and the screen pixel density. */
   resize(): void {
     const dpr = window.devicePixelRatio || 1;
@@ -244,7 +256,7 @@ export class Renderer {
     gl.clearColor(0.11, 0.11, 0.11, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.texture || !view.hasImage) return;
-    this.prepare(params, split < 0 ? -1 : split * this.canvas.width, clip);
+    this.prepare(params, split < 0 ? -1 : split * this.canvas.width, clip, PREVIEW_BACKGROUND, true);
     this.setView(view.imageWidth, view.imageHeight, view.cx, view.cy, view.zoom, view.width, view.height);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -306,7 +318,7 @@ export class Renderer {
   }
 
   /** Binds the program, the image texture and the edit uniforms shared by every draw. */
-  private prepare(params: EditParams, splitX: number, clip: boolean, background = PREVIEW_BACKGROUND): void {
+  private prepare(params: EditParams, splitX: number, clip: boolean, background = PREVIEW_BACKGROUND, overlay = false): void {
     const { gl, uniforms: u } = this;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
@@ -326,6 +338,16 @@ export class Renderer {
     gl.uniform1f(u.uClip, clip ? 1 : 0);
     gl.uniform3f(u.uBackground, background[0], background[1], background[2]);
     gl.uniform1f(u.uLinearInput, this.linearInput ? 1 : 0);
+
+    // Masks live on texture unit 1. The overlay is a preview aid, so it is left out of exports and histograms.
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.masks.texture);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.uMasks, 1);
+    gl.uniform4fv(u.uMaskAmount, this.local.amount);
+    gl.uniform4fv(u.uMaskInvert, this.local.invert);
+    gl.uniform1fv(u.uMaskDelta, this.local.deltas);
+    gl.uniform1i(u.uMaskOverlay, overlay ? this.local.overlay : -1);
   }
 
   private setView(imgW: number, imgH: number, cx: number, cy: number, zoom: number, viewW: number, viewH: number): void {

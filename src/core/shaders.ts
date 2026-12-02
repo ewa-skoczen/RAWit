@@ -18,13 +18,19 @@ void main(){
  */
 export const FRAG = /* glsl */ `#version 300 es
 precision highp float;
+precision highp sampler2D;
 uniform sampler2D uTex;
+uniform sampler2D uMasks;     // one local mask per channel
 uniform float uExposure, uContrast, uSaturation, uTemperature, uTint, uVignette;
 uniform float uHighlights, uShadows, uWhites, uBlacks;
 uniform float uSplitX;       // device pixels left of this x show the original, -1 shows only the edit
 uniform float uClip;         // 1 paints clipped highlights red and clipped shadows blue
 uniform vec3 uBackground;    // what transparent pixels are flattened onto
 uniform float uLinearInput;  // 1 when the texture already holds linear light (RAW data)
+uniform vec4 uMaskAmount;    // opacity of each mask
+uniform vec4 uMaskInvert;    // 1 where a mask is inverted
+uniform float uMaskDelta[40]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
+uniform int uMaskOverlay;    // mask to show as a red overlay, -1 for none
 in vec2 vUv; out vec4 o;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -80,18 +86,29 @@ void main(){
   bool raw = uLinearInput > 0.5;
   vec3 lin = raw ? t.rgb : toLinear(t.rgb);
 
+  // Local adjustments: each mask adds its own parameter offsets, weighted by the mask value at this pixel.
+  vec4 maskValue = texture(uMasks, vUv);
+  vec4 weight = mix(maskValue, 1.0 - maskValue, uMaskInvert) * uMaskAmount;
+  float p[10] = float[10](uExposure, uContrast, uHighlights, uShadows, uWhites, uBlacks, uTemperature, uTint, uSaturation, uVignette);
+  for (int i = 0; i < 4; i++) {
+    for (int k = 0; k < 10; k++) p[k] += weight[i] * uMaskDelta[i * 10 + k];
+  }
+
   vec3 shown;
   if (gl_FragCoord.x < uSplitX) {                                  // the "before" side of the comparison
     shown = raw ? develop(lin, true, vUv, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) : t.rgb;
   } else {
-    shown = develop(lin, raw, vUv, uExposure, uTemperature, uTint, uVignette,
-                    uHighlights, uShadows, uWhites, uBlacks, uContrast, uSaturation);
+    shown = develop(lin, raw, vUv, p[0], p[6], p[7], p[9], p[2], p[3], p[4], p[5], p[1], p[8]);
   }
 
   if (uClip > 0.5) {                                               // thresholds match core/histogram.ts
     float m = max(shown.r, max(shown.g, shown.b));
     if (m >= 0.995) shown = vec3(1.0, 0.1, 0.1);
     else if (m <= 0.005) shown = vec3(0.1, 0.3, 1.0);
+  }
+  if (uMaskOverlay >= 0) {                                         // red tint where the selected mask applies
+    float inside = uMaskInvert[uMaskOverlay] > 0.5 ? 1.0 - maskValue[uMaskOverlay] : maskValue[uMaskOverlay];
+    shown = mix(shown, vec3(1.0, 0.1, 0.1), 0.55 * inside);
   }
   o = vec4(mix(uBackground, shown, t.a), 1.0);                     // transparent PNGs show the background
 }`;

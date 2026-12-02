@@ -22,6 +22,7 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Before/after comparison: toggle the original or drag a split divider
 - Keyboard shortcuts (press `?` in the app)
 - Correct EXIF orientation and automatic handling of the GPU texture size limit
+- Local masks: brush, linear and radial gradients, each with its adjustments
 
 ## Getting started
 
@@ -61,7 +62,7 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - [ ] HSL
 - [ ] Noise reduction (luminance, color, detail)
 - [ ] Layers: stack, opacity, blend modes, adjustment layers
-- [ ] Layer masks: brush, eraser, gradients, mask overlay
+- [x] Layer masks: brush, eraser, gradients, mask overlay
 - [ ] Photo library with thumbnails
 - [ ] Polish, demo and documentation
 

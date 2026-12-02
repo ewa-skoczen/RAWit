@@ -15,6 +15,16 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 | 9 | Contrast around mid-gray | sRGB |
 | 10 | Saturation (distance from luma) | sRGB |
 
+## Local adjustments (masks)
+
+Before the steps above run, every pixel gets its own effective parameters: the global value plus, for each mask, the mask's value at that pixel times the mask's offset. A mask at 50% therefore applies half of its offsets, and overlapping masks simply add up. This is how Lightroom's local adjustments behave, and it needs no extra pass: the develop shader runs once per pixel with the blended parameters.
+
+- Up to four masks share one RGBA8 texture, one mask per channel (`src/core/mask-atlas.ts`). It is at most 4096 px on the long edge and smoothly interpolated, so soft masks stay soft in full-size exports.
+- Brush strokes are drawn on the GPU as instanced soft stamps along the path (`stamp-walker.ts` spaces them). The strokes themselves are stored as plain data (normalized coordinates), so they survive undo, saving and export, and the texture can always be rebuilt from them.
+- Gradients are computed per pixel from two points (linear) or a center and radii (radial), not stored as pixels.
+- Invert and amount are applied in the shader, so changing them never redraws a mask.
+- The red overlay is a preview aid and is left out of exports and histograms.
+
 ## Why this order
 
 - Light-based edits (white balance, exposure, vignette) belong in linear space: doubling the light is +1 EV there, and channel gains behave like real white balance.

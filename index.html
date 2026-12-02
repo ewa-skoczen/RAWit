@@ -33,7 +33,8 @@
     </header>
 
     <div id="stage">
-      <canvas id="gl" aria-label="Photo preview"></canvas>
+      <canvas id="gl" tabindex="0" aria-label="Photo preview"></canvas>
+      <div id="brushCursor" hidden></div>
       <div id="empty">
         <h1 id="empty-title">Drop a photo here</h1>
         <p id="empty-text">JPG, PNG, WebP or RAW (CR2, NEF, ARW, DNG and more).</p>
@@ -58,7 +59,11 @@
         <summary>Presets</summary>
         <div id="presets"></div>
       </details>
-      <div class="head"><h2>Edit</h2><button id="resetAll">Reset all</button></div>
+      <details class="group" open>
+        <summary>Masks</summary>
+        <div id="masks"></div>
+      </details>
+      <div class="head"><h2 id="editTitle">Edit</h2><button id="resetAll">Reset all</button></div>
       <div id="controls"></div>
       <details class="group" open>
         <summary>History</summary>
@@ -92,6 +97,11 @@
       <dt><kbd>Ctrl</kbd> <kbd>E</kbd></dt><dd>Export the photo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
+      <dt><kbd>Space</kbd></dt><dd>Hold to pan while a mask tool is active</dd>
+      <dt><kbd>O</kbd></dt><dd>Show or hide the mask overlay</dd>
+      <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Smaller or larger brush</dd>
+      <dt><kbd>E</kbd></dt><dd>Switch the brush between painting and erasing</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Leave the selected mask</dd>
       <dt><kbd>?</kbd></dt><dd>Show this list</dd>
     </dl>
     <p class="hint">Scroll to zoom, drag to pan, double-click the photo to switch between fit and 100%.</p>

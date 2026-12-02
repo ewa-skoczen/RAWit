@@ -66,6 +66,14 @@ export class View {
     this.mode = 'free';
   }
 
+  /** Converts a point in the preview (CSS pixels) to image coordinates, 0 to 1 across each axis. */
+  toNormalized(x: number, y: number): { x: number; y: number } {
+    return {
+      x: (this.cx + (x - this.width / 2) / this.zoom) / this.imageWidth,
+      y: (this.cy + (y - this.height / 2) / this.zoom) / this.imageHeight,
+    };
+  }
+
   private fitZoom(): number {
     const pad = 24;
     const fit = Math.min((this.width - pad * 2) / this.imageWidth, (this.height - pad * 2) / this.imageHeight);

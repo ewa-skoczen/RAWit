@@ -2,12 +2,15 @@ import { clamp } from '../lib/math';
 import { SLIDERS, type EditParams, type ParamKey } from '../state/edit-params';
 
 /**
- * Builds the edit panel from SLIDERS: one collapsible section per group, and a
- * slider plus a typed value field per parameter. Double-click a label or slider to reset it.
+ * Builds the edit panel from SLIDERS: one collapsible section per group, and a slider plus a typed
+ * value field per parameter. Double-click a label or slider to reset it. The same panel edits the
+ * global params or a mask's offsets, so it only deals in plain values.
  */
 export function createPanel(root: HTMLElement, onChange: (key: ParamKey, value: number) => void) {
   const sliders = new Map<ParamKey, HTMLInputElement>();
   const fields = new Map<ParamKey, HTMLInputElement>();
+  const rows = new Map<ParamKey, HTMLElement>();
+  const groups: Array<{ details: HTMLElement; keys: ParamKey[] }> = [];
   let group = '';
   let body: HTMLElement = root;
 
@@ -22,7 +25,9 @@ export function createPanel(root: HTMLElement, onChange: (key: ParamKey, value: 
       body = document.createElement('div');
       details.append(summary, body);
       root.append(details);
+      groups.push({ details, keys: [] });
     }
+    groups[groups.length - 1].keys.push(def.key);
 
     const row = document.createElement('div');
     row.className = 'row';
@@ -64,18 +69,24 @@ export function createPanel(root: HTMLElement, onChange: (key: ParamKey, value: 
 
     sliders.set(def.key, slider);
     fields.set(def.key, field);
+    rows.set(def.key, row);
   }
 
   return {
-    /** Pushes the current params into the slider positions and value fields. */
-    sync(params: EditParams): void {
+    /** Pushes values into the slider positions and value fields. */
+    sync(values: EditParams): void {
       for (const def of SLIDERS) {
-        const value = params[def.key];
+        const value = values[def.key];
         const slider = sliders.get(def.key);
         const field = fields.get(def.key);
         if (slider) slider.value = String(value);
         if (field) field.value = value.toFixed(def.decimals);
       }
+    },
+    /** Hides sliders that do not apply (a mask has no vignette). Empty groups disappear too. */
+    setHidden(hidden: ReadonlySet<ParamKey>): void {
+      for (const [key, row] of rows) row.hidden = hidden.has(key);
+      for (const { details, keys } of groups) details.hidden = keys.every((key) => hidden.has(key));
     },
   };
 }

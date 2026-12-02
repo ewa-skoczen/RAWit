@@ -1,26 +1,31 @@
 import './style.css';
+import { buildLocalAdjustments } from './core/local-adjustments';
 import { Renderer } from './core/renderer';
 import { View } from './core/view';
 import { exportToBlob } from './export/export-image';
 import { download } from './lib/download';
 import { el } from './lib/dom';
+import { clamp } from './lib/math';
 import { makeTestImage } from './lib/test-image';
 import { extractEmbeddedPreview, findJpegStarts } from './raw/embedded-preview';
 import { RAW_EXTENSIONS, isRawFile } from './raw/is-raw';
 import { decodeRawAuto, uploadRaw } from './raw/load-raw';
 import { EditHistory } from './state/edit-history';
 import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
+import { defaultState, parseState, serializeState, type EditState } from './state/edit-state';
+import { MAX_MASKS, createMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
 import { deletePreset, listPresets, savePreset } from './state/presets';
-import { parseEdit, serializeEdit } from './state/serialize';
 import { createCompare } from './ui/compare';
 import { createExportDialog } from './ui/export-dialog';
 import { createHistogramView } from './ui/histogram';
 import { createHistoryPanel } from './ui/history-panel';
+import { createMasksPanel } from './ui/masks-panel';
+import { createMaskTool, type BrushSettings } from './ui/mask-tool';
 import { createPanel } from './ui/panel';
 import { createPresetsPanel } from './ui/presets';
 import { showRawInfo } from './ui/raw-info';
-import { attachViewportControls } from './ui/viewport-controls';
+import { attachViewportControls, type CanvasTool } from './ui/viewport-controls';
 
 const TEST_IMAGE_ID = 'test-image';
 const fileId = (file: File): string => `${file.name}:${file.size}:${file.lastModified}`;
@@ -28,10 +33,20 @@ const fileId = (file: File): string => `${file.name}:${file.size}:${file.lastMod
 const canvas = el<HTMLCanvasElement>('gl');
 const stage = el('stage');
 const view = new View();
-const editHistory = new EditHistory<EditParams>(defaultParams());
+const editHistory = new EditHistory<EditState>(defaultState());
+const state = (): EditState => editHistory.current;
 let imageId: string | null = null;
 let imageName = 'photo';
 let showClipping = false;
+
+/* Masks: which one is selected, whether its overlay is shown, and the brush the next stroke will use. */
+let selectedMaskId: string | null = null;
+let showMaskOverlay = true;
+const brush: BrushSettings = { size: 0.05, hardness: 0.5, flow: 1, erase: false };
+const selectedMask = (): Mask | undefined => state().masks.find((mask) => mask.id === selectedMaskId);
+const KIND_LABEL: Record<MaskKind, string> = { brush: 'Brush', linear: 'Linear gradient', radial: 'Radial gradient' };
+const MASK_HIDDEN: ReadonlySet<ParamKey> = new Set<ParamKey>(['vignette']); // a vignette is not local
+const NONE_HIDDEN: ReadonlySet<ParamKey> = new Set<ParamKey>();
 
 function createRenderer(): Renderer | null {
   try {
@@ -60,7 +75,7 @@ function render(): void {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    renderer.draw(view, editHistory.current, compare.split, showClipping);
+    renderer.draw(view, state().params, compare.split, showClipping);
     el('zoomLabel').textContent = view.hasImage ? `Zoom ${view.percent}%` : '';
   });
 }
@@ -84,18 +99,22 @@ function updateHistogram(): void {
   histogramQueued = true;
   requestAnimationFrame(() => {
     histogramQueued = false;
-    histogram.draw(renderer.readHistogram(view, editHistory.current));
+    histogram.draw(renderer.readHistogram(view, state().params));
   });
 }
 
-/* Edit state: every change goes through applyParams so history, UI and storage stay in sync. */
+/* Edit state: every change goes through applyState so history, UI and storage stay in sync. */
 const labels = new Map(SLIDERS.map((slider) => [slider.key, slider.label] as const));
 const panel = createPanel(el('controls'), (key: ParamKey, value: number) => {
-  applyParams({ ...editHistory.current, [key]: value }, labels.get(key) ?? key, key);
+  const mask = selectedMask();
+  const label = labels.get(key) ?? key;
+  // With a mask selected the sliders edit that mask's offsets instead of the global edit.
+  if (mask) updateMask(mask.id, (m) => ({ ...m, delta: { ...m.delta, [key]: value } }), `${mask.name}: ${label}`, `${mask.id}:${key}`);
+  else applyParams({ ...state().params, [key]: value }, label, key);
 });
 const historyPanel = createHistoryPanel(el('history'), (index) => {
   editHistory.jump(index);
-  onParamsChanged();
+  onStateChanged();
 });
 
 let saveTimer: number | undefined;
@@ -106,24 +125,77 @@ function scheduleSave(): void {
   saveTimer = window.setTimeout(() => { void saveEdits(id, editHistory.snapshot()); }, 400);
 }
 
-function onParamsChanged(): void {
-  panel.sync(editHistory.current);
+/**
+ * Mask pixels live in a GPU texture. This remembers what was drawn into each channel, by reference to
+ * the parts of the mask that decide how it looks, so a channel is redrawn only when its shape changed.
+ */
+interface ShapeKey { kind: MaskKind; strokes: BrushStroke[]; geometry: number[]; feather: number }
+const shapeKey = (mask: Mask): ShapeKey => ({ kind: mask.kind, strokes: mask.strokes, geometry: mask.geometry, feather: mask.feather });
+const sameShape = (a: ShapeKey | null, b: ShapeKey | null): boolean =>
+  a === b || (a !== null && b !== null && a.kind === b.kind && a.strokes === b.strokes && a.geometry === b.geometry && a.feather === b.feather);
+const rendered: Array<ShapeKey | null> = Array.from({ length: MAX_MASKS }, () => null);
+
+/** Brings the mask texture and the shader's local adjustments in line with the edit state. */
+function syncMasks(): void {
+  if (!renderer) return;
+  const { masks } = state();
+  for (let channel = 0; channel < MAX_MASKS; channel++) {
+    const mask: Mask | undefined = masks[channel];
+    const key = mask ? shapeKey(mask) : null;
+    if (sameShape(rendered[channel], key)) continue;
+    renderer.masks.rebuild(channel, mask);
+    rendered[channel] = key;
+  }
+  const overlay = showMaskOverlay ? masks.findIndex((mask) => mask.id === selectedMaskId) : -1;
+  renderer.setLocalAdjustments(buildLocalAdjustments(masks, overlay));
+}
+
+function renderMasksPanel(): void {
+  masksPanel.render({ masks: state().masks, selectedId: selectedMask()?.id ?? null, overlay: showMaskOverlay, brush });
+}
+
+/** Updates everything that depends on which mask is selected, which is not part of the history. */
+function refreshSelection(): void {
+  const mask = selectedMask();
+  panel.sync(mask ? mask.delta : state().params);
+  panel.setHidden(mask ? MASK_HIDDEN : NONE_HIDDEN);
+  el('editTitle').textContent = mask ? mask.name : 'Edit';
+  el('resetAll').textContent = mask ? 'Reset mask' : 'Reset all';
+  canvas.classList.toggle('tool', mask !== undefined);
+  if (!mask) el('brushCursor').hidden = true;
+  renderMasksPanel();
+  syncMasks();
+  render();
+}
+
+function onStateChanged(): void {
+  if (selectedMaskId && !selectedMask()) selectedMaskId = null; // undo, import or deletion removed it
   historyPanel.update(editHistory.list, editHistory.position);
   el<HTMLButtonElement>('undo').disabled = !editHistory.canUndo;
   el<HTMLButtonElement>('redo').disabled = !editHistory.canRedo;
-  render();
+  refreshSelection();
   updateHistogram();
   scheduleSave();
 }
 
-function applyParams(next: EditParams, label: string, key?: string): void {
+function applyState(next: EditState, label: string, key?: string): void {
   editHistory.push(label, next, key);
-  onParamsChanged();
+  onStateChanged();
 }
-function undo(): void { if (editHistory.undo()) onParamsChanged(); }
-function redo(): void { if (editHistory.redo()) onParamsChanged(); }
+function applyParams(params: EditParams, label: string, key?: string): void {
+  applyState({ ...state(), params }, label, key);
+}
+function updateMask(id: string, change: (mask: Mask) => Mask, label: string, key?: string): void {
+  applyState({ ...state(), masks: state().masks.map((mask) => (mask.id === id ? change(mask) : mask)) }, label, key);
+}
+function undo(): void { if (editHistory.undo()) onStateChanged(); }
+function redo(): void { if (editHistory.redo()) onStateChanged(); }
 
-el('resetAll').addEventListener('click', () => applyParams(defaultParams(), 'Reset all'));
+el('resetAll').addEventListener('click', () => {
+  const mask = selectedMask();
+  if (mask) updateMask(mask.id, (m) => ({ ...m, delta: defaultParams() }), `Reset ${mask.name}`);
+  else applyParams(defaultParams(), 'Reset all');
+});
 el('undo').addEventListener('click', undo);
 el('redo').addEventListener('click', redo);
 
@@ -135,7 +207,7 @@ const presetsPanel = createPresetsPanel(el('presets'), {
 });
 async function refreshPresets(): Promise<void> { presetsPanel.render(await listPresets()); }
 async function saveCurrentPreset(name: string): Promise<void> {
-  try { await savePreset(name, editHistory.current); await refreshPresets(); say(`Saved preset “${name}”.`); }
+  try { await savePreset(name, state().params); await refreshPresets(); say(`Saved preset “${name}”.`); }
   catch { say('Could not save the preset in this browser.'); }
 }
 async function removePreset(id: string): Promise<void> {
@@ -144,7 +216,7 @@ async function removePreset(id: string): Promise<void> {
 
 /* Export and import of edits as a small JSON file */
 el('exportEdits').addEventListener('click', () => {
-  download(new Blob([serializeEdit(editHistory.current)], { type: 'application/json' }), `${imageName}.rawit.json`);
+  download(new Blob([serializeState(state())], { type: 'application/json' }), `${imageName}.rawit.json`);
 });
 const importInput = el<HTMLInputElement>('importFile');
 el('importEdits').addEventListener('click', () => importInput.click());
@@ -152,10 +224,73 @@ importInput.addEventListener('change', async () => {
   const file = importInput.files?.[0];
   importInput.value = '';
   if (!file) return;
-  const params = parseEdit(await file.text());
-  if (params) applyParams(params, 'Imported edits');
+  const imported = parseState(await file.text());
+  if (imported) applyState(imported, 'Imported edits');
   else say('That file is not a RAWit edit file.');
 });
+
+/* Masks */
+function addMask(kind: MaskKind): void {
+  const { masks } = state();
+  if (masks.length >= MAX_MASKS) { say(`You can use up to ${MAX_MASKS} masks per photo.`); return; }
+  const count = masks.filter((mask) => mask.kind === kind).length + 1;
+  const geometry = kind === 'linear' ? [0.5, 0.35, 0.5, 0.65] : kind === 'radial' ? [0.5, 0.5, 0.3, 0.3] : [];
+  const mask = createMask(kind, `${KIND_LABEL[kind]} ${count}`, geometry);
+  selectedMaskId = mask.id;
+  applyState({ ...state(), masks: [...masks, mask] }, `Add ${mask.name}`);
+}
+
+function removeMask(id: string): void {
+  const mask = state().masks.find((m) => m.id === id);
+  if (!mask) return;
+  applyState({ ...state(), masks: state().masks.filter((m) => m.id !== id) }, `Delete ${mask.name}`);
+}
+
+const masksPanel = createMasksPanel(el('masks'), {
+  add: addMask,
+  select: (id) => { selectedMaskId = id; refreshSelection(); },
+  remove: removeMask,
+  update: (id, change) => {
+    const mask = state().masks.find((m) => m.id === id);
+    if (!mask) return;
+    const what = Object.keys(change)[0];
+    updateMask(id, (m) => ({ ...m, ...change }), `${mask.name}: ${what}`, `${id}:${what}`);
+  },
+  clear: (id) => {
+    const mask = state().masks.find((m) => m.id === id);
+    if (mask) updateMask(id, (m) => ({ ...m, strokes: [] }), `${mask.name}: clear strokes`);
+  },
+  overlay: (on) => { showMaskOverlay = on; refreshSelection(); },
+  brush: (change) => { Object.assign(brush, change); renderMasksPanel(); },
+});
+
+/** The tool that paints strokes and draws gradients on the photo while a mask is selected. */
+const maskTool: CanvasTool | null = renderer
+  ? createMaskTool({
+    view,
+    atlas: renderer.masks,
+    selected: () => {
+      const mask = selectedMask();
+      return mask ? { mask, channel: state().masks.indexOf(mask) } : null;
+    },
+    brush: () => ({ ...brush }),
+    onStroke: (channel, stroke) => {
+      const mask = state().masks[channel] as Mask | undefined;
+      if (!mask) return;
+      const next: Mask = { ...mask, strokes: [...mask.strokes, stroke] };
+      rendered[channel] = shapeKey(next); // the stroke is already painted, so the channel needs no redraw
+      updateMask(mask.id, () => next, `${mask.name}: ${stroke.erase ? 'erase' : 'brush stroke'}`);
+    },
+    onGradient: (channel, geometry) => {
+      const mask = state().masks[channel] as Mask | undefined;
+      if (!mask) return;
+      const next: Mask = { ...mask, geometry };
+      rendered[channel] = shapeKey(next);
+      updateMask(mask.id, () => next, `${mask.name}: gradient`);
+    },
+    onPreview: render,
+  })
+  : null;
 
 /* Opening photos */
 interface PhotoInfo {
@@ -173,6 +308,7 @@ function showPhoto(photo: PhotoInfo): void {
   if (!renderer) return;
   view.resize(canvas.clientWidth, canvas.clientHeight);
   view.setImage(photo.width, photo.height);
+  if (renderer.masks.resize(photo.width, photo.height)) rendered.fill(null); // a resized atlas starts empty
   el('empty').style.display = 'none';
   const megapixels = ((photo.width * photo.height) / 1e6).toFixed(1);
   el('info').textContent = `${photo.name}, ${photo.width}×${photo.height} px (${megapixels} MP)${photo.label ? `, ${photo.label}` : ''}`;
@@ -185,9 +321,10 @@ function showPhoto(photo: PhotoInfo): void {
 async function beginEditing(id: string, name: string): Promise<void> {
   imageId = id;
   imageName = name.replace(/\.[^.]+$/, '');
+  selectedMaskId = null;
   const saved = await loadEdits(id);
   if (saved) editHistory.restore(saved);
-  else editHistory.reset(defaultParams());
+  else editHistory.reset(defaultState());
 }
 
 /** Remembers the photo so a reload can bring it back together with its edits. */
@@ -233,7 +370,7 @@ async function load(source: ImageBitmapSource, name: string, id: string, blob?: 
     showPhoto({ name, width, height, textureWidth, textureHeight });
     await beginEditing(id, name);
     remember(id, name, blob);
-    onParamsChanged();
+    onStateChanged();
   } catch (error) {
     if (!view.hasImage) el('info').textContent = 'No photo';
     say('Could not decode this file.');
@@ -270,7 +407,7 @@ async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
       bitmap.close();
       previewShown = true;
       await startEditing();
-      onParamsChanged();
+      onStateChanged();
     }).catch((error: unknown) => console.warn('[RAWit] Could not show the embedded preview.', error));
 
     const decoded = await decoding;
@@ -288,7 +425,7 @@ async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
     ]);
     await startEditing();
     if (save) remember(id, name, file);
-    onParamsChanged();
+    onStateChanged();
   } catch (error) {
     console.error(error);
     if (previewShown) {
@@ -320,7 +457,7 @@ async function restoreSession(): Promise<void> {
 }
 
 const compare = createCompare(() => view.hasImage, render);
-attachViewportControls(canvas, view, render);
+attachViewportControls(canvas, view, render, () => maskTool);
 
 /* Toolbar buttons and keyboard shortcuts */
 const actions = {
@@ -350,7 +487,7 @@ el('helpBtn').addEventListener('click', () => help.showModal());
 /* Export the photo at full or reduced size */
 const exportDialog = createExportDialog(async (request, onProgress, signal) => {
   if (!renderer) return;
-  const blob = await exportToBlob(renderer, view, editHistory.current, request, onProgress, signal);
+  const blob = await exportToBlob(renderer, view, state().params, request, onProgress, signal);
   download(blob, `${request.name}.${request.format === 'jpeg' ? 'jpg' : 'png'}`);
 });
 function openExport(): void {
@@ -378,6 +515,10 @@ window.addEventListener('keydown', (e) => {
   if (key === '\\') compare.toggle('before');
   else if (key === 'y') compare.toggle('split');
   else if (key === 'j') toggleClipping();
+  else if (key === 'o') { showMaskOverlay = !showMaskOverlay; refreshSelection(); }
+  else if (key === 'escape' && selectedMaskId) { selectedMaskId = null; refreshSelection(); }
+  else if (key === '[' || key === ']') { brush.size = clamp(brush.size * (key === ']' ? 1.18 : 1 / 1.18), 0.002, 0.5); renderMasksPanel(); }
+  else if (key === 'e' && selectedMask()?.kind === 'brush') { brush.erase = !brush.erase; renderMasksPanel(); }
   else if (key === '?') help.showModal();
   else if (shortcuts[key]) { actions[shortcuts[key]](); render(); }
 });
@@ -408,6 +549,6 @@ canvas.addEventListener('webglcontextlost', (e) => {
 });
 
 onResize();
-onParamsChanged();
+onStateChanged();
 void refreshPresets();
 void restoreSession();
