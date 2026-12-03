@@ -14,6 +14,9 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 | 8 | Blacks, shadows, highlights, whites, each limited by a brightness mask | sRGB |
 | 9 | Contrast around mid-gray | sRGB |
 | 10 | Saturation (distance from luma) | sRGB |
+| 11 | Local masks: tonal offsets, mask by mask (see below) | sRGB |
+| 12 | HSL: hue, saturation and luminance per color range | sRGB |
+| 13 | Tone curve: master curve, then one curve per channel | sRGB |
 
 ## Local adjustments (masks)
 
@@ -29,6 +32,14 @@ No extra pass is needed. The develop shader runs once per pixel.
 - Gradients are computed per pixel from two points (linear) or a center and radii (radial), not stored as pixels.
 - Invert and amount are applied in the shader, so changing them never redraws a mask.
 - The red overlay is a preview aid and is left out of exports and histograms.
+
+## HSL and tone curve
+
+Both change the whole photo (a mask cannot carry them) and run last, on the display-referred result, so they act on what the user sees.
+
+- **HSL** (`hslAdjust` in `src/core/shaders.ts`, with a CPU twin `applyHsl` in `src/state/hsl.ts` that the unit tests use). A pixel is converted to HSL. Its hue is placed between two neighboring color ranges (red 0°, orange 30°, yellow 60°, green 120°, aqua 180°, blue 240°, purple 270°, magenta 300°) and the change is a smooth blend of the two, so there are no steps between ranges. Hue moves by up to 30° at ±100, saturation scales by 0 to 2, and luminance moves lightness half way to white or black. Pixels with little saturation are mostly left alone, because their hue is noise and shifting it would add color casts to gray areas. The step is skipped entirely when every slider is zero.
+- **Tone curve** (`src/state/curve.ts`). Each channel is a list of points joined by a monotone cubic spline, which cannot overshoot between points. The master curve and the red, green and blue curves are combined into one 256-texel lookup texture (`buildLut`) that the shader samples with linear filtering, so the cost is one texture read per channel whatever the number of points. A curve with no changes is not uploaded and the shader skips it. The 8-bit table is precise enough for 8-bit output; a float table would be the change to make if 16-bit export is added.
+- The histogram and the export use the same shader, so they include both steps.
 
 ## Crop and straighten
 

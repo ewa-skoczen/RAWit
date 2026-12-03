@@ -23,6 +23,7 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Keyboard shortcuts (press `?` in the app)
 - Correct EXIF orientation and automatic handling of the GPU texture size limit
 - Local masks: brush, linear and radial gradients, each with its adjustments
+- Tone curve (per channel, monotone spline) and HSL for eight color ranges
 
 ## Getting started
 
@@ -57,9 +58,9 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - [x] WebGL2 renderer, sliders, histogram, history, presets, export (v0.1)
 - [x] RAW decoding and own GPU RAW pipeline
 - [ ] Render graph with cached passes
-- [ ] Crop and straighten
-- [ ] Tone curve
-- [ ] HSL
+- [x] Crop and straighten
+- [x] Tone curve
+- [x] HSL
 - [ ] Noise reduction (luminance, color, detail)
 - [ ] Layers: stack, opacity, blend modes, adjustment layers
 - [x] Layer masks: brush, eraser, gradients, mask overlay

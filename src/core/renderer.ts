@@ -3,6 +3,7 @@ import { computeHistogram, type Histogram } from './histogram';
 import type { RawMosaic } from '../raw/mosaic';
 import { emptyLocalAdjustments, type LocalAdjustments } from './local-adjustments';
 import { MaskAtlas } from './mask-atlas';
+import { LUT_SIZE } from '../state/curve';
 import { FRONT_FRAG, FRONT_VERT } from './raw-frontend';
 import { FRAG, VERT } from './shaders';
 import type { View } from './view';
@@ -12,6 +13,7 @@ const UNIFORM_NAMES = [
   'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uTint', 'uHighlights', 'uShadows', 'uWhites', 'uBlacks', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
   'uMasks', 'uMaskAmount', 'uMaskInvert', 'uMaskDelta', 'uMaskOverlay',
   'uSrc', 'uCropCenter', 'uRot', 'uOutside',
+  'uCurve', 'uCurveOn', 'uHsl', 'uHslOn',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
 
@@ -68,6 +70,10 @@ export class Renderer {
   private local: LocalAdjustments = emptyLocalAdjustments();
   private frontEnd: { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> } | null = null;
   private target: RenderTarget | null = null;
+  /** The tone curve as a 256 × 1 lookup texture, and whether it does anything. */
+  private readonly curveTexture: WebGLTexture | null;
+  private curveOn = false;
+  private hsl: Float32Array | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
@@ -80,6 +86,28 @@ export class Renderer {
     // Float color buffers let us generate mipmaps for 16-bit float textures (RAW data).
     this.floatMipmaps = gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null;
     this.masks = new MaskAtlas(gl);
+    this.curveTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, LUT_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(LUT_SIZE * 4));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  /** Sets the tone curve from a lookup table (see `buildLut`), or null for no curve. */
+  setCurve(lut: Uint8Array | null): void {
+    const { gl } = this;
+    this.curveOn = lut !== null;
+    if (!lut) return;
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LUT_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, lut);
+    if (this.texture) gl.bindTexture(gl.TEXTURE_2D, this.texture);
+  }
+
+  /** Sets the HSL changes (see `hslUniform`), or null for none. */
+  setHsl(values: Float32Array | null): void {
+    this.hsl = values;
   }
 
   setImage(bitmap: ImageBitmap): void {
@@ -352,6 +380,15 @@ export class Renderer {
     gl.uniform1fv(u.uMaskDelta, this.local.deltas);
     gl.uniform1i(u.uMaskOverlay, overlay ? this.local.overlay : -1);
     gl.uniform1f(u.uOutside, overlay && this.showOutside ? 1 : 0);
+
+    // The tone curve on unit 2, and the HSL changes.
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.uCurve, 2);
+    gl.uniform1f(u.uCurveOn, this.curveOn ? 1 : 0);
+    gl.uniform3fv(u.uHsl, this.hsl ?? new Float32Array(24));
+    gl.uniform1f(u.uHslOn, this.hsl ? 1 : 0);
   }
 
   /** Sets where the frame sits on the target. The crop of `view` decides which part of the photo the frame shows. */

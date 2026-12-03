@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultParams } from './edit-params';
+import { defaultCurve } from './curve';
+import { defaultHsl } from './hsl';
 import { defaultState, parseState, sanitizeState, serializeState } from './edit-state';
 import { createMask } from './masks';
 
@@ -32,18 +34,32 @@ describe('sanitizeState', () => {
 describe('edit files', () => {
   it('round-trips params and masks', () => {
     const mask = { ...createMask('brush', 'Brush 1'), strokes: [{ erase: false, size: 0.05, hardness: 0.5, flow: 1, points: [0.1, 0.2, 1] }] };
-    const state = { params: { ...defaultParams(), exposure: 1 }, masks: [mask], crop: null };
+    const state = { params: { ...defaultParams(), exposure: 1 }, masks: [mask], crop: null, curve: defaultCurve(), hsl: defaultHsl() };
     expect(parseState(serializeState(state))).toEqual(state);
   });
 
   it('round-trips a crop', () => {
-    const state = { params: defaultParams(), masks: [], crop: { cx: 0.4, cy: 0.5, w: 0.6, h: 0.4, angle: -3.5 } };
+    const state = { ...defaultState(), crop: { cx: 0.4, cy: 0.5, w: 0.6, h: 0.4, angle: -3.5 } };
     expect(parseState(serializeState(state))).toEqual(state);
+  });
+
+  it('round-trips a tone curve and HSL changes', () => {
+    const curve = defaultCurve();
+    curve.rgb = [{ x: 0, y: 0.05 }, { x: 0.5, y: 0.6 }, { x: 1, y: 1 }];
+    const hsl = defaultHsl();
+    hsl[3] = { hue: 10, sat: -20, lum: 5 };
+    const state = { ...defaultState(), curve, hsl };
+    expect(parseState(serializeState(state))).toEqual(state);
+  });
+
+  it('gives files without a curve or HSL the neutral ones', () => {
+    const file = JSON.stringify({ format: 'rawit-edit', version: 3, params: { exposure: 1 }, masks: [], crop: null });
+    expect(parseState(file)).toEqual({ ...defaultState(), params: { ...defaultParams(), exposure: 1 } });
   });
 
   it('still reads version 1 files, which had no masks', () => {
     const file = JSON.stringify({ format: 'rawit-edit', version: 1, params: { exposure: 2 } });
-    expect(parseState(file)).toEqual({ params: { ...defaultParams(), exposure: 2 }, masks: [], crop: null });
+    expect(parseState(file)).toEqual({ ...defaultState(), params: { ...defaultParams(), exposure: 2 } });
   });
 
   it('rejects files that are not RAWit edits', () => {

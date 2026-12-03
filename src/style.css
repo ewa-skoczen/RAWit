@@ -120,3 +120,12 @@ canvas.tool{cursor:crosshair}
 #cropBar output{min-width:3.6em;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
 #cropGrip{cursor:grab;color:var(--muted);padding:0 4px;font-size:16px;line-height:1;user-select:none;touch-action:none}
 #cropBar.moving #cropGrip{cursor:grabbing}
+
+.curve-channels{margin-bottom:8px}
+.curve-canvas{width:100%;height:auto;aspect-ratio:1;border:1px solid var(--line);border-radius:4px;cursor:crosshair;touch-action:none;margin-bottom:8px}
+.swatches{display:flex;gap:6px;margin-bottom:6px}
+.swatch{position:relative;flex:1;height:24px;padding:0;border-radius:50%;max-width:24px;background:var(--swatch);border:2px solid transparent}
+.swatch:hover{background:var(--swatch);filter:brightness(1.15)}
+.swatch[aria-pressed="true"]{border-color:#fff;box-shadow:0 0 0 1px #000a;background:var(--swatch);color:inherit}
+.swatch.changed::after{content:"";position:absolute;left:50%;bottom:-7px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--text)}
+.swatch-name{margin:8px 0 6px;font-weight:600;font-size:12px;color:var(--muted)}

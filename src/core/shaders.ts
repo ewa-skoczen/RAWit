@@ -39,6 +39,10 @@ uniform vec4 uMaskInvert[2];  // 1 where a mask is inverted
 uniform float uMaskDelta[80]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
 uniform int uMaskOverlay;    // mask to show as a red overlay, -1 for none
 uniform float uOutside;      // 1 while cropping: the area around the turned photo is drawn dark
+uniform sampler2D uCurve;    // tone curve lookup table: 256 texels, one color channel each
+uniform float uCurveOn;      // 0 skips the curve
+uniform vec3 uHsl[8];        // hue, saturation, luminance change (-1 to 1) for each color range
+uniform float uHslOn;        // 0 skips the HSL step
 in vec2 vUv; in vec2 vFrame; out vec4 o;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -94,6 +98,52 @@ vec3 tone(vec3 s, float hl, float sh, float wh, float bl, float con, float sat){
   return clamp(s, 0.0, 1.0);
 }
 
+// ---- HSL: the eight color ranges (CPU twin: applyHsl in state/hsl.ts, keep them in step) ----
+const float HSL_CENTER[9] = float[9](0.0, 0.0833333, 0.1666667, 0.3333333, 0.5, 0.6666667, 0.75, 0.8333333, 1.0);
+const float HUE_SHIFT = 0.0833333;   // +1 on a hue slider moves colors by 30 degrees
+const float LUM_STRENGTH = 0.5;      // +1 or -1 on a luminance slider moves lightness half way to white or black
+const float GRAY_THRESHOLD = 0.2;    // less saturated pixels are mostly left alone, their hue is noise
+
+vec3 rgb2hsl(vec3 c){
+  float mx = max(c.r, max(c.g, c.b));
+  float mn = min(c.r, min(c.g, c.b));
+  float l = (mx + mn) * 0.5;
+  float d = mx - mn;
+  if (d < 1e-5) return vec3(0.0, 0.0, l);
+  float s = d / (1.0 - abs(2.0 * l - 1.0));
+  float h;
+  if (mx == c.r) h = mod((c.g - c.b) / d, 6.0);
+  else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+  else h = (c.r - c.g) / d + 4.0;
+  return vec3(h / 6.0, s, l);
+}
+
+vec3 hsl2rgb(vec3 c){
+  vec3 k = clamp(abs(mod(c.x * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+  return c.z + c.y * (1.0 - abs(2.0 * c.z - 1.0)) * (k - 0.5);
+}
+
+// The change at a hue is a blend of the two nearest color ranges, so there are no steps between them.
+vec3 hslAdjust(vec3 c){
+  vec3 hsl = rgb2hsl(c);
+  int i = 7;
+  for (int j = 0; j < 8; j++) {
+    if (hsl.x >= HSL_CENTER[j] && hsl.x < HSL_CENTER[j + 1]) { i = j; break; }
+  }
+  float t = smoothstep(0.0, 1.0, (hsl.x - HSL_CENTER[i]) / (HSL_CENTER[i + 1] - HSL_CENTER[i]));
+  vec3 adj = mix(uHsl[i], uHsl[(i + 1) & 7], t);
+  float k = smoothstep(0.0, GRAY_THRESHOLD, hsl.y);
+  float h = fract(hsl.x + adj.x * HUE_SHIFT * k);
+  float s = clamp(hsl.y * (1.0 + adj.y * k), 0.0, 1.0);
+  float l = hsl.z + ((adj.z > 0.0 ? 1.0 : 0.0) - hsl.z) * abs(adj.z) * LUM_STRENGTH * k;
+  return clamp(hsl2rgb(vec3(h, s, l)), 0.0, 1.0);
+}
+
+vec3 curve(vec3 c){
+  vec3 x = c * (255.0 / 256.0) + 0.5 / 256.0;                      // aim at texel centers
+  return vec3(texture(uCurve, vec2(x.r, 0.5)).r, texture(uCurve, vec2(x.g, 0.5)).g, texture(uCurve, vec2(x.b, 0.5)).b);
+}
+
 void main(){
   if (uOutside > 0.5 && (vUv.x < 0.0 || vUv.y < 0.0 || vUv.x > 1.0 || vUv.y > 1.0)) { o = vec4(0.11, 0.11, 0.11, 1.0); return; }
   vec4 t = texture(uTex, vUv);
@@ -129,6 +179,8 @@ void main(){
         s = mix(s, tone(s, uMaskDelta[o + 2], uMaskDelta[o + 3], uMaskDelta[o + 4], uMaskDelta[o + 5], uMaskDelta[o + 1], uMaskDelta[o + 8]), weight[j]);
       }
     }
+    if (uHslOn > 0.5) s = hslAdjust(s);
+    if (uCurveOn > 0.5) s = curve(s);
     shown = s;
   }
 
