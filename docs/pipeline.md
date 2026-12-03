@@ -30,6 +30,15 @@ No extra pass is needed. The develop shader runs once per pixel.
 - Invert and amount are applied in the shader, so changing them never redraws a mask.
 - The red overlay is a preview aid and is left out of exports and histograms.
 
+## Crop and straighten
+
+A crop is plain data (`src/state/crop.ts`): the center of a frame on the photo, its size in units of the photo's long edge, and an angle. The frame is a rectangle that is rotated around its center and laid over the photo, so a crop does not depend on the resolution of the preview or the export.
+
+- The vertex shader maps each corner of the output frame to a point on the photo (`vUv`) with one rotation, and the fragment shader samples the photo there. There is no extra pass and no resampling of a cropped copy, so a crop costs nothing at draw time and the export renders the frame directly.
+- Masks stay attached to the photo, not to the frame: they are sampled at `vUv`, so they keep their place when the crop or angle changes. The vignette follows the frame instead (`vFrame`), as in Lightroom's post-crop vignette.
+- The `View` has two sizes. `imageWidth` and `imageHeight` are the size of the frame (what is shown and exported), `sourceWidth` and `sourceHeight` the size of the photo. Pointer positions are converted to photo coordinates with `View.toNormalized`, so brushes and gradients land correctly on a rotated crop.
+- While the crop tool is on, the frame is the bounding box of the turned photo, so the whole photo is visible and the crop box can be dragged over it. The box lives in a draft and enters the history only when Done is pressed. The box cannot leave the photo: a drag is limited to the farthest position that keeps all four corners inside (bisection, because the set of valid boxes is convex), and changing the angle shrinks the box when it would stick out (`fitCrop`).
+
 ## Why this order
 
 - Light-based edits (white balance, exposure, vignette) belong in linear space: doubling the light is +1 EV there, and channel gains behave like real white balance.

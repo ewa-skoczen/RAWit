@@ -1,10 +1,13 @@
 import { clamp } from '../lib/math';
+import { frameSize, frameToSource, type Crop } from '../state/crop';
 
 export type ViewMode = 'fit' | 'free';
 
 /**
  * Viewport math, independent of WebGL.
- * zoom = CSS pixels per image pixel; (cx, cy) = the image point at the preview center.
+ * zoom = CSS pixels per frame pixel; (cx, cy) = the frame point at the preview center.
+ * The frame is what is shown: the whole photo, or the cropped and straightened part of it.
+ * imageWidth and imageHeight are the size of the frame, sourceWidth and sourceHeight the size of the photo.
  */
 export class View {
   zoom = 1;
@@ -14,16 +17,41 @@ export class View {
   height = 1;
   imageWidth = 0;
   imageHeight = 0;
+  sourceWidth = 0;
+  sourceHeight = 0;
+  /** The crop that defines the frame, null for the whole photo. */
+  frame: Crop | null = null;
   mode: ViewMode = 'fit';
 
   get dpr(): number { return window.devicePixelRatio || 1; }
   get hasImage(): boolean { return this.imageWidth > 0; }
   get percent(): number { return Math.round(this.zoom * this.dpr * 100); }
 
+  /** A new photo: the frame is the whole photo until a crop is set. */
   setImage(width: number, height: number): void {
-    this.imageWidth = width;
-    this.imageHeight = height;
+    this.sourceWidth = width;
+    this.sourceHeight = height;
+    this.frame = null;
+    this.updateFrameSize();
     this.fit();
+  }
+
+  /** Shows a cropped part of the photo, or the whole photo for null, and fits it to the preview. */
+  setFrame(frame: Crop | null): void {
+    this.frame = frame;
+    this.updateFrameSize();
+    if (this.hasImage) this.fit();
+  }
+
+  /** What the vertex shader needs to find the photo behind each point of the frame. */
+  cropUniforms(): { srcW: number; srcH: number; cx: number; cy: number; cos: number; sin: number } {
+    const f = this.frame;
+    const radians = f ? (f.angle * Math.PI) / 180 : 0;
+    return {
+      srcW: this.sourceWidth, srcH: this.sourceHeight,
+      cx: f ? f.cx : 0.5, cy: f ? f.cy : 0.5,
+      cos: Math.cos(radians), sin: -Math.sin(radians), // the frame is turned against the photo, hence the minus
+    };
   }
 
   /** Called when the preview element changes size. Keeps "fit" mode fitted. */
@@ -66,12 +94,27 @@ export class View {
     this.mode = 'free';
   }
 
-  /** Converts a point in the preview (CSS pixels) to image coordinates, 0 to 1 across each axis. */
+  /** Converts a point in the preview (CSS pixels) to photo coordinates, 0 to 1 across each axis, whatever the crop. */
   toNormalized(x: number, y: number): { x: number; y: number } {
-    return {
-      x: (this.cx + (x - this.width / 2) / this.zoom) / this.imageWidth,
-      y: (this.cy + (y - this.height / 2) / this.zoom) / this.imageHeight,
-    };
+    const fx = (this.cx + (x - this.width / 2) / this.zoom) / this.imageWidth;
+    const fy = (this.cy + (y - this.height / 2) / this.zoom) / this.imageHeight;
+    return frameToSource(this.frame, this.sourceWidth, this.sourceHeight, this.imageWidth, this.imageHeight, fx, fy);
+  }
+
+  /** Converts a point of the frame, in frame pixels, to the preview (CSS pixels). */
+  frameToScreen(x: number, y: number): { x: number; y: number } {
+    return { x: (x - this.cx) * this.zoom + this.width / 2, y: (y - this.cy) * this.zoom + this.height / 2 };
+  }
+
+  /** The inverse of `frameToScreen`. */
+  screenToFrame(x: number, y: number): { x: number; y: number } {
+    return { x: this.cx + (x - this.width / 2) / this.zoom, y: this.cy + (y - this.height / 2) / this.zoom };
+  }
+
+  private updateFrameSize(): void {
+    const size = frameSize(this.frame, this.sourceWidth, this.sourceHeight);
+    this.imageWidth = this.sourceWidth > 0 ? Math.max(1, Math.round(size.width)) : 0;
+    this.imageHeight = this.sourceHeight > 0 ? Math.max(1, Math.round(size.height)) : 0;
   }
 
   private fitZoom(): number {

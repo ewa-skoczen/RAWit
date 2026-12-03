@@ -16,6 +16,7 @@
         <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
         <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
       </div>
+      <button id="crop" aria-pressed="false" title="Crop and straighten (C)">Crop</button>
       <button id="export" title="Export (Ctrl+E)">Export</button>
       <span class="sp"></span>
       <div class="seg" role="group" aria-label="Compare">
@@ -34,6 +35,31 @@
 
     <div id="stage">
       <canvas id="gl" tabindex="0" aria-label="Photo preview"></canvas>
+      <canvas id="cropOverlay" hidden aria-label="Crop box"></canvas>
+      <div id="cropBar" role="toolbar" aria-label="Crop and straighten" hidden>
+        <label>Shape
+          <select id="cropAspect">
+            <option value="free">Free</option>
+            <option value="original">Original</option>
+            <option value="1:1">1:1</option>
+            <option value="4:5">4:5</option>
+            <option value="5:4">5:4</option>
+            <option value="3:2">3:2</option>
+            <option value="2:3">2:3</option>
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+          </select>
+        </label>
+        <label class="angle">Straighten
+          <input id="cropAngle" type="range" min="-45" max="45" step="0.1" value="0" aria-label="Straighten angle">
+          <output id="cropAngleOut">0.0°</output>
+        </label>
+        <button id="cropTurnLeft" title="Turn 90° counterclockwise" aria-label="Turn left">⟲</button>
+        <button id="cropTurnRight" title="Turn 90° clockwise" aria-label="Turn right">⟳</button>
+        <button id="cropReset">Reset</button>
+        <button id="cropCancel" title="Cancel (Esc)">Cancel</button>
+        <button id="cropDone" class="primary" title="Apply the crop (Enter)">Done</button>
+      </div>
       <div id="brushCursor" hidden></div>
       <div id="empty">
         <h1 id="empty-title">Drop a photo here</h1>
@@ -97,6 +123,7 @@
       <dt><kbd>Ctrl</kbd> <kbd>E</kbd></dt><dd>Export the photo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
+      <dt><kbd>C</kbd></dt><dd>Crop and straighten. <kbd>Enter</kbd> applies, <kbd>Esc</kbd> cancels</dd>
       <dt><kbd>Space</kbd></dt><dd>Hold to pan while a mask tool is active</dd>
       <dt><kbd>O</kbd></dt><dd>Show or hide the mask overlay</dd>
       <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Smaller or larger brush</dd>

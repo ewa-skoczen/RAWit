@@ -111,3 +111,10 @@ canvas.tool{cursor:crosshair}
 .masklist li.selected button{color:#0d1b2e}
 .masklist li.selected button:not(.apply){border-left-color:#0d1b2e33}
 .masklist li.selected button:hover:not(:disabled){background:#00000022}
+
+#cropOverlay{position:absolute;inset:0;cursor:default;touch-action:none}
+#cropBar{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;max-width:calc(100% - 20px);padding:6px 10px;background:#333e;border:1px solid var(--line);border-radius:6px;backdrop-filter:blur(4px)}
+#cropBar label{display:flex;align-items:center;gap:6px;color:var(--muted)}
+#cropBar select{background:#262626;border:1px solid var(--line);border-radius:4px;color:var(--text);padding:3px 6px;font:inherit}
+#cropBar .angle input{width:150px}
+#cropBar output{min-width:3.6em;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}

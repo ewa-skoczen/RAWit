@@ -11,6 +11,7 @@ const UNIFORM_NAMES = [
   'uImg', 'uCenter', 'uZoom', 'uView', 'uTex',
   'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uTint', 'uHighlights', 'uShadows', 'uWhites', 'uBlacks', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
   'uMasks', 'uMaskAmount', 'uMaskInvert', 'uMaskDelta', 'uMaskOverlay',
+  'uSrc', 'uCropCenter', 'uRot', 'uOutside',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
 
@@ -59,6 +60,8 @@ export class Renderer {
   private texture: WebGLTexture | null = null;
   /** True when the current texture holds linear light (RAW) instead of sRGB-encoded values. */
   private linearInput = false;
+  /** While true the preview draws the area around a turned photo dark (used while cropping). */
+  showOutside = false;
   private readonly floatMipmaps: boolean;
   /** The masks of the current photo. Painting into it is how brush strokes reach the GPU. */
   readonly masks: MaskAtlas;
@@ -257,7 +260,7 @@ export class Renderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (!this.texture || !view.hasImage) return;
     this.prepare(params, split < 0 ? -1 : split * this.canvas.width, clip, PREVIEW_BACKGROUND, true);
-    this.setView(view.imageWidth, view.imageHeight, view.cx, view.cy, view.zoom, view.width, view.height);
+    this.setView(view, view.cx, view.cy, view.zoom, view.width, view.height);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -276,7 +279,7 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, width, height);
     this.prepare(params, -1, false);
-    this.setView(view.imageWidth, view.imageHeight, view.imageWidth / 2, view.imageHeight / 2, width / view.imageWidth, width, height);
+    this.setView(view, view.imageWidth / 2, view.imageHeight / 2, width / view.imageWidth, width, height);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, target.pixels);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -303,7 +306,7 @@ export class Renderer {
         gl.viewport(0, 0, width, rows);
         this.prepare(params, -1, false, EXPORT_BACKGROUND);
         // Center the "camera" on this band so output rows y to y + rows fill the target exactly.
-        this.setView(view.imageWidth, view.imageHeight, view.imageWidth / 2, (y + rows / 2) / scale, scale, width, rows);
+        this.setView(view, view.imageWidth / 2, (y + rows / 2) / scale, scale, width, rows);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.readPixels(0, 0, width, rows, gl.RGBA, gl.UNSIGNED_BYTE, target.pixels);
         options.onBand(target.pixels, y, rows);
@@ -348,11 +351,17 @@ export class Renderer {
     gl.uniform4fv(u.uMaskInvert, this.local.invert);
     gl.uniform1fv(u.uMaskDelta, this.local.deltas);
     gl.uniform1i(u.uMaskOverlay, overlay ? this.local.overlay : -1);
+    gl.uniform1f(u.uOutside, overlay && this.showOutside ? 1 : 0);
   }
 
-  private setView(imgW: number, imgH: number, cx: number, cy: number, zoom: number, viewW: number, viewH: number): void {
+  /** Sets where the frame sits on the target. The crop of `view` decides which part of the photo the frame shows. */
+  private setView(view: View, cx: number, cy: number, zoom: number, viewW: number, viewH: number): void {
     const { gl, uniforms: u } = this;
-    gl.uniform2f(u.uImg, imgW, imgH);
+    const crop = view.cropUniforms();
+    gl.uniform2f(u.uSrc, crop.srcW, crop.srcH);
+    gl.uniform2f(u.uCropCenter, crop.cx, crop.cy);
+    gl.uniform2f(u.uRot, crop.cos, crop.sin);
+    gl.uniform2f(u.uImg, view.imageWidth, view.imageHeight);
     gl.uniform2f(u.uCenter, cx, cy);
     gl.uniform1f(u.uZoom, zoom);
     gl.uniform2f(u.uView, viewW, viewH);

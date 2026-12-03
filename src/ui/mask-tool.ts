@@ -58,9 +58,10 @@ export function createMaskTool(options: MaskToolOptions): CanvasTool {
       next = [gradient.start.x, gradient.start.y, end.x, end.y];
       valid = Math.hypot(end.x - gradient.start.x, end.y - gradient.start.y) > MIN_GRADIENT;
     } else {
-      const radius = Math.hypot((end.x - gradient.start.x) * view.imageWidth, (end.y - gradient.start.y) * view.imageHeight);
-      next = [gradient.start.x, gradient.start.y, radius / view.imageWidth, radius / view.imageHeight];
-      valid = radius / view.imageWidth > MIN_GRADIENT;
+      // Masks belong to the photo, not to the crop, so sizes are measured in photo pixels.
+      const radius = Math.hypot((end.x - gradient.start.x) * view.sourceWidth, (end.y - gradient.start.y) * view.sourceHeight);
+      next = [gradient.start.x, gradient.start.y, radius / view.sourceWidth, radius / view.sourceHeight];
+      valid = radius / view.sourceWidth > MIN_GRADIENT;
     }
     if (!valid) return;
     geometry = next;
@@ -105,7 +106,7 @@ export function createMaskTool(options: MaskToolOptions): CanvasTool {
     hover(point) {
       const selection = options.selected();
       if (!selection || selection.mask.kind !== 'brush') { cursor.hidden = true; return; }
-      const diameter = Math.max(4, options.brush().size * Math.max(view.imageWidth, view.imageHeight) * view.zoom);
+      const diameter = Math.max(4, options.brush().size * Math.max(view.sourceWidth, view.sourceHeight) * view.zoom);
       cursor.hidden = false;
       cursor.style.width = `${diameter}px`;
       cursor.style.height = `${diameter}px`;

@@ -12,11 +12,13 @@ import { RAW_EXTENSIONS, isRawFile } from './raw/is-raw';
 import { decodeRawAuto, uploadRaw } from './raw/load-raw';
 import { EditHistory } from './state/edit-history';
 import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
+import { fitCrop, type Crop } from './state/crop';
 import { defaultState, parseState, serializeState, type EditState } from './state/edit-state';
 import { MAX_MASKS, createMask, moveMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
 import { deletePreset, listPresets, savePreset } from './state/presets';
 import { createCompare } from './ui/compare';
+import { createCropTool, type CropTool } from './ui/crop-tool';
 import { createExportDialog } from './ui/export-dialog';
 import { createHistogramView } from './ui/histogram';
 import { createHistoryPanel } from './ui/history-panel';
@@ -76,6 +78,7 @@ function render(): void {
   requestAnimationFrame(() => {
     renderQueued = false;
     renderer.draw(view, state().params, compare.split, showClipping);
+    cropTool?.redraw();
     el('zoomLabel').textContent = view.hasImage ? `Zoom ${view.percent}%` : '';
   });
 }
@@ -168,7 +171,22 @@ function refreshSelection(): void {
   render();
 }
 
+/**
+ * Shows the crop of the current edit. The view is refitted only when the crop itself changed, so
+ * moving a slider does not reset the zoom. The frame is left alone while the crop tool is on.
+ */
+let frameKey = '';
+function syncFrame(): void {
+  if (!view.hasImage || cropTool?.active) return;
+  const crop = state().crop ? fitCrop(state().crop as Crop, view.sourceWidth, view.sourceHeight) : null;
+  const key = JSON.stringify(crop);
+  if (key === frameKey) return;
+  frameKey = key;
+  view.setFrame(crop);
+}
+
 function onStateChanged(): void {
+  syncFrame();
   if (selectedMaskId && !selectedMask()) selectedMaskId = null; // undo, import or deletion removed it
   historyPanel.update(editHistory.list, editHistory.position);
   el<HTMLButtonElement>('undo').disabled = !editHistory.canUndo;
@@ -188,8 +206,8 @@ function applyParams(params: EditParams, label: string, key?: string): void {
 function updateMask(id: string, change: (mask: Mask) => Mask, label: string, key?: string): void {
   applyState({ ...state(), masks: state().masks.map((mask) => (mask.id === id ? change(mask) : mask)) }, label, key);
 }
-function undo(): void { if (editHistory.undo()) onStateChanged(); }
-function redo(): void { if (editHistory.redo()) onStateChanged(); }
+function undo(): void { if (!cropTool?.active && editHistory.undo()) onStateChanged(); }
+function redo(): void { if (!cropTool?.active && editHistory.redo()) onStateChanged(); }
 
 el('resetAll').addEventListener('click', () => {
   const mask = selectedMask();
@@ -301,6 +319,37 @@ const maskTool: CanvasTool | null = renderer
   })
   : null;
 
+/* Crop and straighten. The tool keeps a draft and hands over the result when Done is pressed. */
+const cropButton = el('crop');
+const cropTool: CropTool | null = renderer
+  ? createCropTool({
+    view,
+    onPreview: render,
+    onEditing: (on) => {
+      renderer.showOutside = on;
+      cropButton.setAttribute('aria-pressed', String(on));
+    },
+    onDone: (crop) => {
+      frameKey = ''; // the view still shows the editing frame, so it must be refitted
+      applyState({ ...state(), crop }, crop ? 'Crop' : 'Reset crop');
+    },
+    onCancel: () => {
+      frameKey = '';
+      syncFrame();
+      render();
+    },
+  })
+  : null;
+
+function toggleCrop(): void {
+  if (!cropTool) return;
+  if (cropTool.active) { cropTool.commit(); return; }
+  if (!view.hasImage) { say('Open a photo first.'); return; }
+  if (selectedMaskId) { selectedMaskId = null; refreshSelection(); }
+  cropTool.start(state().crop);
+}
+cropButton.addEventListener('click', toggleCrop);
+
 /* Opening photos */
 interface PhotoInfo {
   name: string;
@@ -315,8 +364,10 @@ interface PhotoInfo {
 /** Makes the image already uploaded to the renderer the current one: view and status bar. */
 function showPhoto(photo: PhotoInfo): void {
   if (!renderer) return;
+  cropTool?.cancel(); // a new photo ends cropping of the old one
   view.resize(canvas.clientWidth, canvas.clientHeight);
   view.setImage(photo.width, photo.height);
+  frameKey = ''; // the new photo starts without a crop until its edits are restored
   if (renderer.masks.resize(photo.width, photo.height)) rendered.fill(null); // a resized atlas starts empty
   el('empty').style.display = 'none';
   const megapixels = ((photo.width * photo.height) / 1e6).toFixed(1);
@@ -501,6 +552,7 @@ const exportDialog = createExportDialog(async (request, onProgress, signal) => {
 });
 function openExport(): void {
   if (!renderer || !view.hasImage) { say('Open a photo first.'); return; }
+  if (cropTool?.active) { say('Finish cropping first (Enter), then export.'); return; }
   exportDialog.open({
     name: `${imageName}-edited`,
     width: view.imageWidth,
@@ -515,6 +567,13 @@ window.addEventListener('keydown', (e) => {
   const typing = e.target instanceof HTMLInputElement && e.target.type !== 'range';
   if (typing || e.altKey || document.querySelector('dialog[open]')) return;
   const key = e.key.toLowerCase();
+  if (cropTool?.active) {
+    // While cropping only these keys work: the rest would edit a photo that is shown turned.
+    if (key === 'enter') { e.preventDefault(); cropTool.commit(); }
+    else if (key === 'escape') cropTool.cancel();
+    else if (key === 'c' && !e.ctrlKey && !e.metaKey) cropTool.commit();
+    return;
+  }
   if (e.ctrlKey || e.metaKey) {
     if (key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     else if (key === 'y') { e.preventDefault(); redo(); }
@@ -524,6 +583,7 @@ window.addEventListener('keydown', (e) => {
   if (key === '\\') compare.toggle('before');
   else if (key === 'y') compare.toggle('split');
   else if (key === 'j') toggleClipping();
+  else if (key === 'c') toggleCrop();
   else if (key === 'o') { showMaskOverlay = !showMaskOverlay; refreshSelection(); }
   else if (key === 'escape' && selectedMaskId) { selectedMaskId = null; refreshSelection(); }
   else if (key === '[' || key === ']') { brush.size = clamp(brush.size * (key === ']' ? 1.18 : 1 / 1.18), 0.002, 0.5); renderMasksPanel(); }

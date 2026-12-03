@@ -1,10 +1,16 @@
 /** Draws the image as a quad. Corners come from gl_VertexID, so no vertex buffer is needed. */
 export const VERT = /* glsl */ `#version 300 es
 uniform vec2 uImg; uniform vec2 uCenter; uniform float uZoom; uniform vec2 uView;
-out vec2 vUv;
+uniform vec2 uSrc;         // size of the photo in pixels
+uniform vec2 uCropCenter;  // center of the frame on the photo, 0 to 1
+uniform vec2 uRot;         // cos and sin of the turn from the frame to the photo
+out vec2 vUv;     // where the photo is sampled, 0 to 1
+out vec2 vFrame;  // position in the frame, 0 to 1 (a vignette follows the crop)
 void main(){
   vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
-  vUv = c;
+  vec2 p = (c - 0.5) * uImg;   // frame pixels from the center of the frame
+  vUv = uCropCenter + vec2(uRot.x * p.x - uRot.y * p.y, uRot.y * p.x + uRot.x * p.y) / uSrc;
+  vFrame = c;
   vec2 screen = (c * uImg - uCenter) * uZoom + uView * 0.5;
   vec2 clip = screen / uView * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -32,7 +38,8 @@ uniform vec4 uMaskAmount[2];  // opacity of each mask, four per entry
 uniform vec4 uMaskInvert[2];  // 1 where a mask is inverted
 uniform float uMaskDelta[80]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
 uniform int uMaskOverlay;    // mask to show as a red overlay, -1 for none
-in vec2 vUv; out vec4 o;
+uniform float uOutside;      // 1 while cropping: the area around the turned photo is drawn dark
+in vec2 vUv; in vec2 vFrame; out vec4 o;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const float RAW_BASELINE_EV = 0.5;   // lifts sensor-linear data to a normal brightness
@@ -88,6 +95,7 @@ vec3 tone(vec3 s, float hl, float sh, float wh, float bl, float con, float sat){
 }
 
 void main(){
+  if (uOutside > 0.5 && (vUv.x < 0.0 || vUv.y < 0.0 || vUv.x > 1.0 || vUv.y > 1.0)) { o = vec4(0.11, 0.11, 0.11, 1.0); return; }
   vec4 t = texture(uTex, vUv);
   bool raw = uLinearInput > 0.5;
   vec3 lin = raw ? t.rgb : toLinear(t.rgb);
@@ -100,7 +108,7 @@ void main(){
 
   vec3 shown;
   if (gl_FragCoord.x < uSplitX) {                                  // the "before" side of the comparison
-    shown = raw ? base(lin, true, vUv, 0.0, 0.0, 0.0, 0.0, 0.0) : t.rgb;
+    shown = raw ? base(lin, true, vFrame, 0.0, 0.0, 0.0, 0.0, 0.0) : t.rgb;
   } else {
     // Light-based offsets of all masks are summed, weighted by each mask's value at this pixel.
     float ev = uExposure; float temp = uTemperature; float tint = uTint; float vig = uVignette; float hl = uHighlights;
@@ -111,7 +119,7 @@ void main(){
       tint += weight[i] * uMaskDelta[i * 10 + 7];
       vig += weight[i] * uMaskDelta[i * 10 + 9];
     }
-    vec3 s = base(lin, raw, vUv, ev, temp, tint, vig, hl);
+    vec3 s = base(lin, raw, vFrame, ev, temp, tint, vig, hl);
     s = tone(s, uHighlights, uShadows, uWhites, uBlacks, uContrast, uSaturation);
     // Tonal offsets are applied mask by mask. The last mask in the list goes first and the first one
     // ends up on top, like layers, so the order of the masks matters where they overlap.
