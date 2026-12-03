@@ -6,6 +6,8 @@ import { MaskAtlas } from './mask-atlas';
 import { MAX_MASKS } from '../state/masks';
 import { LUT_SIZE } from '../state/curve';
 import { HSL_BANDS } from '../state/hsl';
+import { DenoisePass } from './denoise';
+import { isNeutralDenoise, type Denoise } from '../state/denoise';
 import { FRONT_FRAG, FRONT_VERT } from './raw-frontend';
 import { FRAG, VERT } from './shaders';
 import type { View } from './view';
@@ -65,6 +67,13 @@ export class Renderer {
   private readonly vao: WebGLVertexArrayObject | null;
   private readonly uniforms = {} as Record<UniformName, WebGLUniformLocation | null>;
   private texture: WebGLTexture | null = null;
+  /** The photo after noise reduction, same size as `texture`. Null when noise reduction is off or not ready. */
+  private denoised: WebGLTexture | null = null;
+  private textureWidth = 0;
+  private textureHeight = 0;
+  /** Counts image changes and noise reduction requests, so an older pass knows to stop. */
+  private denoiseJob = 0;
+  private denoisePass: DenoisePass | null = null;
   /** True when the current texture holds linear light (RAW) instead of sRGB-encoded values. */
   private linearInput = false;
   /** While true the preview draws the area around a turned photo dark (used while cropping). */
@@ -122,7 +131,7 @@ export class Renderer {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LUT_SIZE, LUT_ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.curveData);
     gl.bindTexture(gl.TEXTURE_2D, this.hslTexture);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, HSL_BANDS.length, LUT_ROWS, gl.RGBA, gl.FLOAT, this.hslData);
-    if (this.texture) gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    if (this.texture) gl.bindTexture(gl.TEXTURE_2D, this.denoised ?? this.texture);
   }
 
   /** Sets the tone curve from a lookup table (see `buildLut`), or null for no curve. */
@@ -139,10 +148,51 @@ export class Renderer {
     this.uploadLooks();
   }
 
+  /** Forgets the noise-reduced copy and stops a pass that is still running. */
+  private dropDenoised(): void {
+    this.denoiseJob++;
+    if (this.denoised) this.gl.deleteTexture(this.denoised);
+    this.denoised = null;
+  }
+
+  /**
+   * Applies noise reduction to the photo. The result is cached: the develop shader reads it instead of the
+   * original until the settings change again or another photo is opened. Resolves to true when the result is
+   * in use, and to false when the pass was replaced by a newer request or the photo changed. While it runs
+   * the previous result stays on screen.
+   */
+  async setDenoise(settings: Denoise): Promise<boolean> {
+    const { gl } = this;
+    const job = ++this.denoiseJob;
+    const source = this.texture;
+    if (!source) return false;
+    if (isNeutralDenoise(settings)) {
+      if (this.denoised) gl.deleteTexture(this.denoised);
+      this.denoised = null;
+      return true;
+    }
+    if (this.linearInput && !this.floatMipmaps) throw new Error('This GPU cannot render the noise reduction of RAW data.');
+    this.denoisePass ??= new DenoisePass(gl, this.vao, (vertex, fragment) => this.createProgram(vertex, fragment));
+    const result = await this.denoisePass.run(
+      source, this.textureWidth, this.textureHeight, this.linearInput, settings, () => job !== this.denoiseJob,
+    );
+    if (!result) return false;
+    if (job !== this.denoiseJob) { gl.deleteTexture(result); return false; }
+    if (this.denoised) gl.deleteTexture(this.denoised);
+    this.denoised = result;
+    return true;
+  }
+
+  /** True while the photo is shown through a noise reduction result. */
+  get isDenoised(): boolean { return this.denoised !== null; }
+
   setImage(bitmap: ImageBitmap): void {
     const gl = this.gl;
+    this.dropDenoised();
     if (this.texture) gl.deleteTexture(this.texture);
     this.texture = gl.createTexture();
+    this.textureWidth = bitmap.width;
+    this.textureHeight = bitmap.height;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -194,8 +244,11 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.dropDenoised();
     if (this.texture) gl.deleteTexture(this.texture);
     this.texture = texture;
+    this.textureWidth = width;
+    this.textureHeight = height;
     this.linearInput = true;
   }
 
@@ -275,8 +328,11 @@ export class Renderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.dropDenoised();
       if (this.texture) gl.deleteTexture(this.texture);
       this.texture = output;
+      this.textureWidth = width;
+      this.textureHeight = height;
       this.linearInput = true;
       kept = true;
     } finally {
@@ -364,7 +420,7 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, size, size);
     this.prepare(params, -1, false, PREVIEW_BACKGROUND, false);
-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.bindTexture(gl.TEXTURE_2D, this.denoised ?? this.texture);
     if (zoom > 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     // Whole-pixel centers keep the photo's pixels aligned with the screen's at 100%.
     this.setView(view, Math.round(fx), Math.round(fy), zoom, size, size);
@@ -414,7 +470,7 @@ export class Renderer {
     const { gl, uniforms: u } = this;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.bindTexture(gl.TEXTURE_2D, this.denoised ?? this.texture);
     gl.uniform1i(u.uTex, 0);
     gl.uniform1f(u.uExposure, params.exposure);
     gl.uniform1f(u.uContrast, params.contrast / 100);

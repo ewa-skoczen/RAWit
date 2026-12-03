@@ -18,6 +18,8 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 | 12 | HSL: hue, saturation and luminance per color range | sRGB |
 | 13 | Tone curve: master curve, then one curve per channel | sRGB |
 
+Noise reduction is not a step of `develop()`. It is a separate pass that runs before it (see "Noise reduction"), and the steps above read its result.
+
 ## Local adjustments (masks)
 
 Every pixel gets its own effective edit. What a mask changes depends on the kind of adjustment:
@@ -50,6 +52,15 @@ A crop is plain data (`src/state/crop.ts`): the center of a frame on the photo, 
 - Masks stay attached to the photo, not to the frame: they are sampled at `vUv`, so they keep their place when the crop or angle changes. The vignette follows the frame instead (`vFrame`), as in Lightroom's post-crop vignette.
 - The `View` has two sizes. `imageWidth` and `imageHeight` are the size of the frame (what is shown and exported), `sourceWidth` and `sourceHeight` the size of the photo. Pointer positions are converted to photo coordinates with `View.toNormalized`, so brushes and gradients land correctly on a rotated crop.
 - While the crop tool is on, the frame is the bounding box of the turned photo, so the whole photo is visible and the crop box can be dragged over it. The box lives in a draft and enters the history only when Done is pressed. The box cannot leave the photo: a drag is limited to the farthest position that keeps all four corners inside (bisection, because the set of valid boxes is convex), and changing the angle shrinks the box when it would stick out (`fitCrop`).
+
+## Noise reduction
+
+`src/core/denoise.ts` holds the shader and the pass. It runs once over the whole photo, not per frame, and the result is kept in a second texture of the same size (RGBA8 for 8-bit photos, RGBA16F for RAW data). `Renderer` reads that texture instead of the original while it exists. It is dropped when the photo changes, and a newer request cancels an older one that is still running.
+
+- Luminance: a bilateral filter over 7 × 7 pixels. A neighbor counts less the farther it is and the more it differs in color. Detail then puts back part of the removed difference (all of the large part, a fifth of the small part, which is grain).
+- Color: the same filter on the two color-difference channels over 17 × 17 pixels (every second pixel), guided by brightness.
+- RAW data is converted to an sRGB-like encoding for the filter and back afterwards, so noise has a similar size in shadows and highlights.
+- The pass draws in bands of about 600 000 pixels with a pause between them, so the page stays responsive. Exports wait for it to finish.
 
 ## Why this order
 

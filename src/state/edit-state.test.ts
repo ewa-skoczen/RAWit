@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { defaultParams } from './edit-params';
 import { defaultCurve } from './curve';
+import { defaultDenoise } from './denoise';
 import { defaultHsl } from './hsl';
 import { defaultState, parseState, sanitizeState, serializeState } from './edit-state';
 import { createMask } from './masks';
@@ -34,7 +35,12 @@ describe('sanitizeState', () => {
 describe('edit files', () => {
   it('round-trips params and masks', () => {
     const mask = { ...createMask('brush', 'Brush 1'), strokes: [{ erase: false, size: 0.05, hardness: 0.5, flow: 1, points: [0.1, 0.2, 1] }] };
-    const state = { params: { ...defaultParams(), exposure: 1 }, masks: [mask], crop: null, curve: defaultCurve(), hsl: defaultHsl() };
+    const state = { params: { ...defaultParams(), exposure: 1 }, masks: [mask], crop: null, curve: defaultCurve(), hsl: defaultHsl(), denoise: defaultDenoise() };
+    expect(parseState(serializeState(state))).toEqual(state);
+  });
+
+  it('round-trips noise reduction', () => {
+    const state = { ...defaultState(), denoise: { luminance: 30, detail: 70, color: 55 } };
     expect(parseState(serializeState(state))).toEqual(state);
   });
 

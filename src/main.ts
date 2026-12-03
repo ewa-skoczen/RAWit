@@ -29,6 +29,8 @@ import { createLibraryPanel } from './ui/library-panel';
 import { createMagnifier } from './ui/magnifier';
 import { createHistoryPanel } from './ui/history-panel';
 import { createHslPanel } from './ui/hsl-panel';
+import { createDenoisePanel } from './ui/denoise-panel';
+import { isNeutralDenoise } from './state/denoise';
 import { createMasksPanel } from './ui/masks-panel';
 import { createMaskTool, type BrushSettings } from './ui/mask-tool';
 import { createPanel } from './ui/panel';
@@ -133,6 +135,7 @@ const hslPanel = createHslPanel(el('hsl'), (hsl, label, key) => {
   if (mask) updateMask(mask.id, (m) => ({ ...m, hsl }), `${mask.name}: ${label}`, key && `${mask.id}:${key}`);
   else applyState({ ...state(), hsl }, label, key);
 });
+const denoisePanel = createDenoisePanel(el('denoise'), (denoise, label, key) => applyState({ ...state(), denoise }, label, key));
 const historyPanel = createHistoryPanel(el('history'), (index) => {
   editHistory.jump(index);
   onStateChanged();
@@ -171,12 +174,58 @@ function syncMasks(): void {
   renderer.setLocalAdjustments(buildLocalAdjustments(masks, overlay));
 }
 
+/*
+ * Noise reduction is a cached pass over the whole photo, so it is not run on every slider step: a change waits
+ * until the sliders rest, and the old result stays on screen until the new one is ready.
+ */
+const denoiseKey = (d: EditState['denoise']): string => (isNeutralDenoise(d) ? 'off' : `${d.luminance}|${d.detail}|${d.color}`);
+let appliedDenoise = 'off';
+let denoiseTimer = 0;
+let denoiseRun: Promise<void> = Promise.resolve();
+
+function scheduleDenoise(): void {
+  const wanted = denoiseKey(state().denoise);
+  window.clearTimeout(denoiseTimer);
+  if (!renderer || !view.hasImage || wanted === appliedDenoise) { if (wanted === appliedDenoise) denoisePanel.setStatus(''); return; }
+  denoisePanel.setStatus('Noise reduction will update when you stop moving the sliders…');
+  denoiseTimer = window.setTimeout(() => { denoiseRun = runDenoise(); }, 350);
+}
+
+async function runDenoise(): Promise<void> {
+  if (!renderer) return;
+  const settings = state().denoise;
+  const wanted = denoiseKey(settings);
+  if (wanted === appliedDenoise) return;
+  denoisePanel.setStatus('Reducing noise…');
+  try {
+    if (await renderer.setDenoise(settings)) {
+      appliedDenoise = wanted;
+      denoisePanel.setStatus(wanted === 'off' ? '' : 'Noise reduction is applied.');
+      render();
+      updateHistogram();
+    } // otherwise a newer request or another photo replaced this pass, and that one reports its own status
+  } catch (error) {
+    console.error(error);
+    denoisePanel.setStatus('This GPU could not run noise reduction.');
+    say('Noise reduction failed. Details are in the console.', 6000);
+  }
+}
+
+/** Waits until the photo shows the current noise reduction settings, so an export includes them. */
+async function settleDenoise(): Promise<void> {
+  window.clearTimeout(denoiseTimer);
+  await denoiseRun;
+  if (denoiseKey(state().denoise) !== appliedDenoise) await runDenoise();
+}
+
 /** Brings the tone curve and HSL panels and the shader in line with the edit state. */
 function syncLook(): void {
   const { curve, hsl } = state();
   const mask = selectedMask();
   curveEditor.render(mask ? mask.curve : curve);
   hslPanel.render(mask ? mask.hsl : hsl);
+  denoisePanel.render(state().denoise);
+  el('denoiseGroup').hidden = mask !== undefined; // noise reduction belongs to the whole photo
   renderer?.setCurve(isDefaultCurve(curve) ? null : buildLut(curve));
   renderer?.setHsl(isDefaultHsl(hsl) ? null : hslUniform(hsl));
 }
@@ -223,6 +272,7 @@ function onStateChanged(): void {
   refreshSelection();
   updateHistogram();
   scheduleSave();
+  scheduleDenoise();
 }
 
 function applyState(next: EditState, label: string, key?: string): void {
@@ -396,6 +446,7 @@ function showPhoto(photo: PhotoInfo): void {
   cropTool?.cancel(); // a new photo ends cropping of the old one
   view.resize(canvas.clientWidth, canvas.clientHeight);
   view.setImage(photo.width, photo.height);
+  appliedDenoise = 'off'; // a new image texture has no noise reduction yet
   frameKey = ''; // the new photo starts without a crop until its edits are restored
   if (renderer.masks.resize(photo.width, photo.height)) rendered.fill(null); // a resized atlas starts empty
   el('empty').style.display = 'none';
@@ -618,6 +669,7 @@ el('helpBtn').addEventListener('click', () => help.showModal());
 /* Export the photo at full or reduced size */
 const exportDialog = createExportDialog(async (request, onProgress, signal) => {
   if (!renderer) return;
+  await settleDenoise();
   const blob = await exportToBlob(renderer, view, state().params, request, onProgress, signal);
   download(blob, `${request.name}.${request.format === 'jpeg' ? 'jpg' : 'png'}`);
 });
