@@ -10,7 +10,8 @@
   <div id="app">
     <header>
       <strong class="brand">RAWit</strong>
-      <button class="primary" id="open">Open photo</button>
+      <button class="primary" id="open" title="Open one photo, or select several to fill the library">Open photos</button>
+      <button id="openFolder" title="Open all photos in a folder">Open folder</button>
       <button id="test">24 MP test image</button>
       <div class="seg" role="group" aria-label="History">
         <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
@@ -18,7 +19,16 @@
       </div>
       <button id="crop" aria-pressed="false" title="Crop and straighten (C)">Crop</button>
       <button id="export" title="Export (Ctrl+E)">Export</button>
+      <button id="libraryBtn" aria-pressed="false" title="Show or hide the photo library (G)">Library</button>
       <span class="sp"></span>
+      <div class="magnifier-controls" role="group" aria-label="Magnifier">
+        <button id="magnifierBtn" aria-pressed="false" title="Magnifier: magnify the area under the cursor (M)">Magnifier</button>
+        <select id="magnifierZoom" aria-label="Magnifier magnification" hidden>
+          <option value="1">100%</option>
+          <option value="2" selected>200%</option>
+          <option value="4">400%</option>
+        </select>
+      </div>
       <div class="seg" role="group" aria-label="Compare">
         <button id="before" aria-pressed="false" title="Show original (\)">Before</button>
         <button id="split" aria-pressed="false" title="Split view (Y)">Split</button>
@@ -30,8 +40,15 @@
         <button id="zin" aria-label="Zoom in" title="Zoom in (+)">+</button>
       </div>
       <button id="helpBtn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
-      <input type="file" id="file" accept="image/*" hidden>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+      <input type="file" id="folderInput" webkitdirectory multiple hidden>
     </header>
+
+    <section id="library" hidden aria-label="Photo library">
+      <div class="head"><h2>Library <span id="libraryCount"></span></h2><button id="libraryClose" aria-label="Close the library" title="Close the library (G)">×</button></div>
+      <div id="libraryGrid"></div>
+      <p id="libraryEmpty" class="hint">Choose several photos with Open photos, or a whole folder with Open folder.</p>
+    </section>
 
     <div id="stage">
       <canvas id="gl" tabindex="0" aria-label="Photo preview"></canvas>
@@ -61,6 +78,7 @@
         <button id="cropCancel" title="Cancel (Esc)">Cancel</button>
         <button id="cropDone" class="primary" title="Apply the crop (Enter)">Done</button>
       </div>
+      <div id="magnifier" hidden><canvas id="magnifierCanvas"></canvas><span id="magnifierLabel"></span></div>
       <div id="brushCursor" hidden></div>
       <div id="empty">
         <h1 id="empty-title">Drop a photo here</h1>
@@ -132,6 +150,9 @@
       <dt><kbd>Ctrl</kbd> <kbd>E</kbd></dt><dd>Export the photo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
+      <dt><kbd>M</kbd></dt><dd>Magnifier: magnify the area under the cursor (hidden while cropping or with a mask selected)</dd>
+      <dt><kbd>G</kbd></dt><dd>Show or hide the photo library</dd>
+      <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous and next photo of the library</dd>
       <dt><kbd>C</kbd></dt><dd>Crop and straighten. <kbd>Enter</kbd> applies, <kbd>Esc</kbd> cancels</dd>
       <dt><kbd>Space</kbd></dt><dd>Hold to pan while a mask tool is active</dd>
       <dt><kbd>O</kbd></dt><dd>Show or hide the mask overlay</dd>

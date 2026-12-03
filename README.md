@@ -2,7 +2,7 @@
 
 RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with WebGL2. Edits run on the GPU, so sliders respond in real time even on large photos.
 
-> **Status:** work in progress. RAW support is planned, see the roadmap below.
+> **Status:** work in progress. See the roadmap below.
 
 ## Features
 
@@ -14,6 +14,9 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Non-destructive edits: the original image is never modified
 - Real-time GPU adjustments: exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, saturation, vignette
 - White balance as channel gains in linear light, and a base look for RAW (baseline exposure, highlight roll-off, gentle S-curve)
+- Crop and straighten: draggable crop box with rule-of-thirds grid, aspect ratios, fine rotation (±45°) and 90° turns, all non-destructive
+- Tone curve (master and per color channel, monotone spline) and HSL for eight color ranges
+- Local masks: brush, linear and radial gradients, reorderable, each with its own adjustments, tone curve and HSL
 - Live histogram (RGB and luminance) with a clipping overlay for blown highlights and crushed shadows
 - Undo/redo with a clickable history, built-in and custom presets, and export/import of edits as JSON
 - Edits and the last photo are remembered across reloads (IndexedDB)
@@ -22,8 +25,8 @@ RAWit is a browser-based photo editor inspired by Adobe Lightroom, built with We
 - Before/after comparison: toggle the original or drag a split divider
 - Keyboard shortcuts (press `?` in the app)
 - Correct EXIF orientation and automatic handling of the GPU texture size limit
-- Local masks: brush, linear and radial gradients, each with its adjustments
-- Tone curve (per channel, monotone spline) and HSL for eight color ranges
+- Photo library: open a folder, browse thumbnails (RAW previews are read from the files), step through with the arrow keys
+- Magnifier: magnify the area under the cursor at 100%, 200% or 400% to check sharpness
 
 ## Getting started
 
@@ -41,9 +44,9 @@ Other scripts: `npm test` (unit tests), `npm run build` (type check and producti
 ```
 src/
   core/     WebGL2 renderer, shaders and viewport math (no UI code)
-  state/    edit parameters, undo history, presets and storage (unit-tested)
+  state/    edit state (parameters, masks, crop, curve, HSL), undo history, presets and storage (unit-tested)
   raw/      RAW decoding (LibRaw in a worker) and embedded previews
-  ui/       edit panel and viewport interactions
+  ui/       edit panels and viewport interactions
   export/   banded full-resolution export (JPG, PNG)
   lib/      small shared helpers
 docs/       architecture notes, color pipeline
@@ -57,13 +60,13 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 
 - [x] WebGL2 renderer, sliders, histogram, history, presets, export (v0.1)
 - [x] RAW decoding and own GPU RAW pipeline
-- [ ] Render graph with cached passes
+- [x] Local masks: brush and gradients (up to eight, reorderable, each with its own adjustments, curve and HSL)
 - [x] Crop and straighten
 - [x] Tone curve
 - [x] HSL
+- [ ] Render graph with cached passes
 - [ ] Noise reduction (luminance, color, detail)
 - [ ] Layers: stack, opacity, blend modes, adjustment layers
-- [x] Layer masks: brush, eraser, gradients, mask overlay
 - [ ] Photo library with thumbnails
 - [ ] Polish, demo and documentation
 
@@ -74,4 +77,6 @@ Every edit is a plain, serializable set of parameters. The image is rendered fro
 - The embedded preview of a portrait RAW can appear rotated for a moment, until the full decode replaces it.
 - Images larger than the GPU texture limit are downscaled, for preview and for export. Tiled rendering is not implemented.
 - Export does not carry over metadata (EXIF, ICC profile) and flattens transparency onto white.
-- Colors are passed through as sRGB. A linear, wide-gamut pipeline arrives with RAW support.
+- Output is sRGB. Light-based edits run in linear light, but there is no wide-gamut working space or ICC profile handling yet.
+- Up to eight masks per photo.
+- Presets store the sliders only, not the tone curve or HSL.

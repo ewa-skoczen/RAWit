@@ -7,6 +7,7 @@ import { download } from './lib/download';
 import { el } from './lib/dom';
 import { clamp } from './lib/math';
 import { makeTestImage } from './lib/test-image';
+import { fileId, photosIn } from './library/files';
 import { extractEmbeddedPreview, findJpegStarts } from './raw/embedded-preview';
 import { RAW_EXTENSIONS, isRawFile } from './raw/is-raw';
 import { decodeRawAuto, uploadRaw } from './raw/load-raw';
@@ -24,6 +25,8 @@ import { createCropTool, type CropTool } from './ui/crop-tool';
 import { createCurveEditor } from './ui/curve-editor';
 import { createExportDialog } from './ui/export-dialog';
 import { createHistogramView } from './ui/histogram';
+import { createLibraryPanel } from './ui/library-panel';
+import { createMagnifier } from './ui/magnifier';
 import { createHistoryPanel } from './ui/history-panel';
 import { createHslPanel } from './ui/hsl-panel';
 import { createMasksPanel } from './ui/masks-panel';
@@ -34,7 +37,6 @@ import { showRawInfo } from './ui/raw-info';
 import { attachViewportControls, type CanvasTool } from './ui/viewport-controls';
 
 const TEST_IMAGE_ID = 'test-image';
-const fileId = (file: File): string => `${file.name}:${file.size}:${file.lastModified}`;
 
 const canvas = el<HTMLCanvasElement>('gl');
 const stage = el('stage');
@@ -83,6 +85,7 @@ function render(): void {
     renderQueued = false;
     renderer.draw(view, state().params, compare.split, showClipping);
     cropTool?.redraw();
+    magnifier?.refresh();
     el('zoomLabel').textContent = view.hasImage ? `Zoom ${view.percent}%` : '';
   });
 }
@@ -524,10 +527,52 @@ async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
   }
 }
 
-function openFile(file: File): void {
-  if (isRawFile(file.name)) void loadRaw(file, fileId(file), true);
-  else void load(file, file.name, fileId(file), file);
+/**
+ * Opens photos one at a time. When another one is chosen while one is still loading (stepping quickly through
+ * the library), only the latest choice is opened after the current one finishes, the ones in between are skipped.
+ */
+let opening = false;
+let nextFile: File | null = null;
+async function drainOpenQueue(): Promise<void> {
+  opening = true;
+  try {
+    while (nextFile) {
+      const file = nextFile;
+      nextFile = null;
+      if (isRawFile(file.name)) await loadRaw(file, fileId(file), true);
+      else await load(file, file.name, fileId(file), file);
+    }
+  } finally {
+    opening = false;
+  }
 }
+function openFile(file: File): void {
+  library.select(fileId(file));
+  nextFile = file;
+  if (!opening) void drainOpenQueue();
+}
+
+/* The library: opened from several files or a folder. One file just opens. */
+const libraryPanel = el('library');
+const library = createLibraryPanel(libraryPanel, openFile);
+function showLibrary(show: boolean): void {
+  libraryPanel.hidden = !show;
+  el('app').classList.toggle('library-open', show);
+  el('libraryBtn').setAttribute('aria-pressed', String(show));
+}
+function openFiles(files: Iterable<File>): void {
+  const photos = photosIn(files);
+  if (photos.length === 0) { say('No photos found. RAWit opens JPG, PNG, WebP and RAW files.'); return; }
+  if (photos.length > 1) { library.setItems(photos); showLibrary(true); }
+  openFile(photos[0]);
+}
+el('libraryBtn').addEventListener('click', () => showLibrary(libraryPanel.hidden === true));
+el('libraryClose').addEventListener('click', () => showLibrary(false));
+
+/** The magnifier follows the mouse over the photo. It steps aside while cropping or painting a mask. */
+const magnifier = renderer
+  ? createMagnifier({ renderer, view, canvas, params: () => state().params, blocked: () => (cropTool?.active ?? false) || selectedMaskId !== null })
+  : null;
 
 /** Brings back the last photo and its edits after a reload. */
 async function restoreSession(): Promise<void> {
@@ -610,6 +655,12 @@ window.addEventListener('keydown', (e) => {
   else if (key === 'y') compare.toggle('split');
   else if (key === 'j') toggleClipping();
   else if (key === 'c') toggleCrop();
+  else if (key === 'm') magnifier?.toggle();
+  else if (key === 'g') showLibrary(libraryPanel.hidden === true);
+  else if ((key === 'arrowleft' || key === 'arrowright') && library.size > 0 && (e.target === document.body || e.target === canvas || (e.target instanceof HTMLElement && libraryPanel.contains(e.target)))) {
+    const file = library.neighbor(key === 'arrowleft' ? -1 : 1);
+    if (file) { e.preventDefault(); openFile(file); }
+  }
   else if (key === 'o') { showMaskOverlay = !showMaskOverlay; refreshSelection(); }
   else if (key === 'escape' && selectedMaskId) { selectedMaskId = null; refreshSelection(); }
   else if (key === '[' || key === ']') { brush.size = clamp(brush.size * (key === ']' ? 1.18 : 1 / 1.18), 0.002, 0.5); renderMasksPanel(); }
@@ -624,9 +675,14 @@ const fileInput = el<HTMLInputElement>('file');
 fileInput.accept = ['image/*', ...RAW_EXTENSIONS.map((extension) => `.${extension}`)].join(',');
 el('open').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
-  const file = fileInput.files?.[0];
-  if (file) openFile(file);
+  if (fileInput.files) openFiles(Array.from(fileInput.files));
   fileInput.value = '';
+});
+const folderInput = el<HTMLInputElement>('folderInput');
+el('openFolder').addEventListener('click', () => folderInput.click());
+folderInput.addEventListener('change', () => {
+  if (folderInput.files) openFiles(Array.from(folderInput.files));
+  folderInput.value = '';
 });
 el('test').addEventListener('click', () => void load(makeTestImage(), 'Test image', TEST_IMAGE_ID));
 window.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('over'); });
@@ -634,8 +690,7 @@ window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) stage.classL
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('over');
-  const file = e.dataTransfer?.files[0];
-  if (file) openFile(file);
+  if (e.dataTransfer?.files.length) openFiles(Array.from(e.dataTransfer.files));
 });
 
 canvas.addEventListener('webglcontextlost', (e) => {

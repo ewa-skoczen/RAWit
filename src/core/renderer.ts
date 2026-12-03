@@ -75,6 +75,7 @@ export class Renderer {
   private local: LocalAdjustments = emptyLocalAdjustments();
   private frontEnd: { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> } | null = null;
   private target: RenderTarget | null = null;
+  private magnifierTarget: RenderTarget | null = null;
   /**
    * Tone curves and HSL changes live in two small textures with one row for the whole photo (row 0) and
    * one per mask (rows 1 to 8). They are kept here too, so a row can change without the others.
@@ -344,6 +345,35 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     return computeHistogram(target.pixels);
+  }
+
+  /**
+   * Renders a square piece of the frame around (fx, fy), in frame pixels, magnified `zoom` times (1 is one
+   * photo pixel per screen pixel), and returns its pixels, rows bottom to top. Above 100% the pixels are
+   * shown as hard squares instead of being smoothed, because the magnifier is for judging sharpness. The
+   * result includes all edits and the crop, but not the mask overlay. The buffer is reused by the next call.
+   */
+  readRegion(view: View, params: EditParams, fx: number, fy: number, zoom: number, size: number): Uint8Array | null {
+    if (!this.texture || !view.hasImage) return null;
+    const { gl } = this;
+    if (!this.magnifierTarget || this.magnifierTarget.width !== size) {
+      if (this.magnifierTarget) this.deleteTarget(this.magnifierTarget);
+      this.magnifierTarget = this.createTarget(size, size);
+    }
+    const target = this.magnifierTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.viewport(0, 0, size, size);
+    this.prepare(params, -1, false, PREVIEW_BACKGROUND, false);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    if (zoom > 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    // Whole-pixel centers keep the photo's pixels aligned with the screen's at 100%.
+    this.setView(view, Math.round(fx), Math.round(fy), zoom, size, size);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, target.pixels);
+    if (zoom > 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    return target.pixels;
   }
 
   /**
