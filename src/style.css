@@ -93,11 +93,21 @@ button:disabled:hover{background:#3f3f3f}
 canvas:focus{outline:none}
 canvas.tool{cursor:crosshair}
 #brushCursor{position:absolute;left:0;top:0;border:1.5px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #0009;pointer-events:none}
-.masklist{list-style:none;margin:8px 0;padding:0}
-.masklist li{display:flex;gap:4px;margin-bottom:3px}
-.masklist .apply{flex:1;text-align:left}
-.masklist li button:last-child:not(.apply){padding:5px 9px}
-.masklist button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#0d1b2e}
 .mask-options{margin-top:8px}
 .mask-options .hint{margin:0 0 10px}
 .check{display:flex;gap:8px;align-items:center;margin-bottom:6px;cursor:pointer}
+.mask-options .field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.mask-options input[type=text]{background:#262626;border:1px solid var(--line);border-radius:4px;color:var(--text);padding:5px 8px;font:inherit}
+
+.masklist{list-style:none;margin:8px 0;padding:0}
+.masklist li{display:flex;align-items:stretch;margin-bottom:4px;background:#3f3f3f;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.masklist li button{border:0;border-radius:0;background:transparent;padding:5px 9px}
+.masklist li button:hover:not(:disabled){background:#ffffff1f}
+.masklist li button.apply{flex:1;min-width:0;padding:5px 10px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.masklist li button:not(.apply){border-left:1px solid var(--line);padding:5px 8px;color:var(--muted)}
+.masklist li button:not(.apply):hover:not(:disabled){color:var(--text)}
+.masklist li button:disabled{opacity:.35}
+.masklist li.selected{background:var(--accent);border-color:var(--accent);color:#0d1b2e}
+.masklist li.selected button{color:#0d1b2e}
+.masklist li.selected button:not(.apply){border-left-color:#0d1b2e33}
+.masklist li.selected button:hover:not(:disabled){background:#00000022}

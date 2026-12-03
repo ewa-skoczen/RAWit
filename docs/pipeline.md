@@ -17,9 +17,14 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 
 ## Local adjustments (masks)
 
-Before the steps above run, every pixel gets its own effective parameters: the global value plus, for each mask, the mask's value at that pixel times the mask's offset. A mask at 50% therefore applies half of its offsets, and overlapping masks simply add up. This is how Lightroom's local adjustments behave, and it needs no extra pass: the develop shader runs once per pixel with the blended parameters.
+Every pixel gets its own effective edit. What a mask changes depends on the kind of adjustment:
 
-- Up to four masks share one RGBA8 texture, one mask per channel (`src/core/mask-atlas.ts`). It is at most 4096 px on the long edge and smoothly interpolated, so soft masks stay soft in full-size exports.
+- **Light-based adjustments** (white balance, exposure, the highlight knee, vignette) multiply the light. They commute, so the offsets of all masks are simply added to the global values, each weighted by the mask's value at that pixel, before the base look runs. Order makes no difference here.
+- **Tonal adjustments** (blacks, shadows, highlights, whites, contrast, saturation) do not commute. They run after the base look: first the global edit, then every mask in turn, each blending its result in at the mask's value. The last mask in the list is applied first and the first one ends up on top, like layers, so **the order of the masks matters where they overlap**.
+
+No extra pass is needed. The develop shader runs once per pixel.
+
+- Up to eight masks share a two-layer RGBA8 texture array, four masks per layer and one per color channel (`src/core/mask-atlas.ts`). It is at most 3072 px on the long edge and smoothly interpolated, so soft masks stay soft in full-size exports. Moving a mask in the list redraws the channels it swaps from the stored data.
 - Brush strokes are drawn on the GPU as instanced soft stamps along the path (`stamp-walker.ts` spaces them). The strokes themselves are stored as plain data (normalized coordinates), so they survive undo, saving and export, and the texture can always be rebuilt from them.
 - Gradients are computed per pixel from two points (linear) or a center and radii (radial), not stored as pixels.
 - Invert and amount are applied in the shader, so changing them never redraws a mask.

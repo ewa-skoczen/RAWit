@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultParams } from './edit-params';
-import { MAX_MASKS, createMask, sanitizeMasks } from './masks';
+import { MAX_MASKS, createMask, moveMask, sanitizeMasks } from './masks';
 
 const stroke = { erase: false, size: 0.05, hardness: 0.5, flow: 1, points: [0.1, 0.2, 1, 0.3, 0.4, 1] };
 
@@ -58,5 +58,27 @@ describe('sanitizeMasks', () => {
   it('ignores strokes on gradient masks', () => {
     const [mask] = sanitizeMasks([{ kind: 'linear', geometry: [0, 0, 1, 1], strokes: [stroke] }]);
     expect(mask.strokes).toEqual([]);
+  });
+});
+
+describe('moveMask', () => {
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => createMask('brush', name));
+
+  it('moves a mask up and down', () => {
+    expect(moveMask([a, b, c], b.id, -1).map((m) => m.name)).toEqual(['b', 'a', 'c']);
+    expect(moveMask([a, b, c], b.id, 1).map((m) => m.name)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('returns the same list when the mask is already at the end, or unknown', () => {
+    const masks = [a, b, c];
+    expect(moveMask(masks, a.id, -1)).toBe(masks);
+    expect(moveMask(masks, c.id, 1)).toBe(masks);
+    expect(moveMask(masks, 'missing', 1)).toBe(masks);
+  });
+
+  it('does not change the original list', () => {
+    const masks = [a, b];
+    moveMask(masks, a.id, 1);
+    expect(masks.map((m) => m.name)).toEqual(['a', 'b']);
   });
 });

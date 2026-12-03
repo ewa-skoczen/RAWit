@@ -1,9 +1,11 @@
-import type { BrushStroke, Mask } from '../state/masks';
+import { MAX_MASKS, type BrushStroke, type Mask } from '../state/masks';
 import { FRONT_VERT } from './raw-frontend';
 import { StampWalker } from './stamp-walker';
 
 /** Masks are stored at most this large, whatever the photo's size. They are sampled with smoothing. */
-const MAX_SIZE = 4096;
+const MAX_SIZE = 3072;
+/** Four masks fit in one RGBA layer. */
+const LAYERS = Math.ceil(MAX_MASKS / 4);
 
 /** One soft round stamp per instance: x, y, radius (mask pixels) and flow. */
 const STAMP_VERT = /* glsl */ `#version 300 es
@@ -69,7 +71,7 @@ export class StrokePainter {
 }
 
 /**
- * Holds all masks of a photo in one RGBA8 texture, one mask per channel (red, green, blue, alpha).
+ * Holds all masks of a photo in an RGBA8 texture array: four masks per layer, one per channel (red, green, blue, alpha).
  * Brush strokes are drawn with instanced stamps, gradients are computed per pixel. Both are
  * rendered on the GPU, and the strokes themselves stay in the edit state as plain data.
  */
@@ -124,8 +126,8 @@ export class MaskAtlas {
 
   clearChannel(channel: number): void {
     const { gl } = this;
-    const saved = this.begin();
-    gl.colorMask(channel === 0, channel === 1, channel === 2, channel === 3);
+    const saved = this.begin(channel);
+    this.maskChannel(channel);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     this.end(saved);
@@ -135,11 +137,11 @@ export class MaskAtlas {
     const { gl } = this;
     const stamp = this.stampProgram();
     const data = new Float32Array(stamps);
-    const saved = this.begin();
+    const saved = this.begin(channel);
     gl.useProgram(stamp.program);
     gl.uniform2f(stamp.uniforms.uSize, this.width, this.height);
     gl.uniform1f(stamp.uniforms.uHardness, brush.hardness);
-    gl.colorMask(channel === 0, channel === 1, channel === 2, channel === 3);
+    this.maskChannel(channel);
     gl.enable(gl.BLEND);
     if (brush.erase) gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
     else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -157,12 +159,12 @@ export class MaskAtlas {
     const { gl } = this;
     const gradient = this.gradientProgram();
     const [a, b, c, d] = geometry;
-    const saved = this.begin();
+    const saved = this.begin(channel);
     gl.useProgram(gradient.program);
     gl.uniform1i(gradient.uniforms.uKind, kind === 'linear' ? 0 : 1);
     gl.uniform4f(gradient.uniforms.uGeometry, a * this.width, b * this.height, c * this.width, d * this.height);
     gl.uniform1f(gradient.uniforms.uFeather, feather);
-    gl.colorMask(channel === 0, channel === 1, channel === 2, channel === 3);
+    this.maskChannel(channel);
     gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -174,24 +176,28 @@ export class MaskAtlas {
     this.width = width;
     this.height = height;
     gl.activeTexture(gl.TEXTURE1); // unit 1 is where the develop shader reads the masks
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.tex);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, width, height, LAYERS, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.activeTexture(gl.TEXTURE0);
     this.framebuffer ??= gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.tex, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  /** Renders into the atlas. Returns the viewport to restore afterwards. */
-  private begin(): Int32Array {
+  /** Only the color channel of the mask being drawn is written. Channels 0 to 3 are layer 0, 4 to 7 are layer 1. */
+  private maskChannel(channel: number): void {
+    const c = channel & 3;
+    this.gl.colorMask(c === 0, c === 1, c === 2, c === 3);
+  }
+
+  /** Renders into the layer that holds this mask. Returns the viewport to restore afterwards. */
+  private begin(channel: number): Int32Array {
     const { gl } = this;
     const saved = gl.getParameter(gl.VIEWPORT) as Int32Array;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.tex, 0, channel >> 2);
     gl.viewport(0, 0, this.width, this.height);
     return saved;
   }

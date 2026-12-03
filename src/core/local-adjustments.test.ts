@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SLIDERS, defaultParams } from '../state/edit-params';
-import { createMask } from '../state/masks';
+import { MAX_MASKS, createMask } from '../state/masks';
 import { PARAM_ORDER, buildLocalAdjustments, shaderUnits } from './local-adjustments';
+import { FRAG } from './shaders';
 
 describe('PARAM_ORDER', () => {
   it('matches the order of the sliders, which the shader depends on', () => {
@@ -28,5 +29,20 @@ describe('buildLocalAdjustments', () => {
   it('converts units per parameter', () => {
     expect(shaderUnits('exposure', 2)).toBe(2);
     expect(shaderUnits('saturation', 50)).toBe(0.5);
+  });
+});
+
+describe('mask limits', () => {
+  it('sizes the packed arrays for every mask', () => {
+    const local = buildLocalAdjustments([], -1);
+    expect(local.amount).toHaveLength(MAX_MASKS);
+    expect(local.invert).toHaveLength(MAX_MASKS);
+    expect(local.deltas).toHaveLength(MAX_MASKS * PARAM_ORDER.length);
+  });
+
+  it('keeps the shader arrays in step with MAX_MASKS', () => {
+    expect(FRAG).toContain(`uMaskDelta[${MAX_MASKS * PARAM_ORDER.length}]`);
+    expect(FRAG).toContain(`float weight[${MAX_MASKS}]`);
+    expect(FRAG).toContain(`uMaskAmount[${MAX_MASKS / 4}]`);
   });
 });

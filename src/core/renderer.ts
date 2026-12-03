@@ -341,7 +341,7 @@ export class Renderer {
 
     // Masks live on texture unit 1. The overlay is a preview aid, so it is left out of exports and histograms.
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.masks.texture);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.masks.texture);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uMasks, 1);
     gl.uniform4fv(u.uMaskAmount, this.local.amount);

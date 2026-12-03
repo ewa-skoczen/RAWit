@@ -2,8 +2,8 @@ import { clamp } from '../lib/math';
 import { defaultParams, type EditParams } from './edit-params';
 import { sanitizeParams } from './serialize';
 
-/** The most masks one photo can have. They share one texture, one mask per color channel. */
-export const MAX_MASKS = 4;
+/** The most masks one photo can have. They share a two-layer texture: four masks per layer, one per color channel. */
+export const MAX_MASKS = 8;
 
 export type MaskKind = 'brush' | 'linear' | 'radial';
 
@@ -101,4 +101,17 @@ export function sanitizeMasks(input: unknown): Mask[] {
     });
   }
   return masks;
+}
+
+/**
+ * Moves a mask one place up (-1) or down (1) in the list. Masks higher in the list are applied later,
+ * on top of the ones below. Returns the same array when the mask cannot move.
+ */
+export function moveMask(masks: readonly Mask[], id: string, direction: -1 | 1): readonly Mask[] {
+  const from = masks.findIndex((mask) => mask.id === id);
+  const to = from + direction;
+  if (from < 0 || to < 0 || to >= masks.length) return masks;
+  const moved = [...masks];
+  [moved[from], moved[to]] = [moved[to], moved[from]];
+  return moved;
 }

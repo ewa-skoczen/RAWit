@@ -19,17 +19,18 @@ void main(){
 export const FRAG = /* glsl */ `#version 300 es
 precision highp float;
 precision highp sampler2D;
+precision highp sampler2DArray;
 uniform sampler2D uTex;
-uniform sampler2D uMasks;     // one local mask per channel
+uniform sampler2DArray uMasks; // two layers, four masks each, one per channel
 uniform float uExposure, uContrast, uSaturation, uTemperature, uTint, uVignette;
 uniform float uHighlights, uShadows, uWhites, uBlacks;
 uniform float uSplitX;       // device pixels left of this x show the original, -1 shows only the edit
 uniform float uClip;         // 1 paints clipped highlights red and clipped shadows blue
 uniform vec3 uBackground;    // what transparent pixels are flattened onto
 uniform float uLinearInput;  // 1 when the texture already holds linear light (RAW data)
-uniform vec4 uMaskAmount;    // opacity of each mask
-uniform vec4 uMaskInvert;    // 1 where a mask is inverted
-uniform float uMaskDelta[40]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
+uniform vec4 uMaskAmount[2];  // opacity of each mask, four per entry
+uniform vec4 uMaskInvert[2];  // 1 where a mask is inverted
+uniform float uMaskDelta[80]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
 uniform int uMaskOverlay;    // mask to show as a red overlay, -1 for none
 in vec2 vUv; out vec4 o;
 
@@ -48,9 +49,9 @@ vec3 shoulder(vec3 x, float knee){
   return min(x, vec3(knee)) + (1.0 - knee) * (1.0 - exp(-t));
 }
 
-vec3 develop(vec3 c, bool raw, vec2 uv,
-             float ev, float temp, float tint, float vig,
-             float hl, float sh, float wh, float bl, float con, float sat){
+// Everything up to the RAW base look. White balance gains, exposure and vignette multiply, so the offsets
+// of several masks can simply be added before this runs, whatever their order.
+vec3 base(vec3 c, bool raw, vec2 uv, float ev, float temp, float tint, float vig, float hl){
   // White balance as channel gains in linear light, normalized so brightness stays put.
   vec3 gain = exp2(vec3(0.5 * temp, -0.25 * tint, -0.5 * temp));
   c *= gain / dot(gain, LUMA);
@@ -67,8 +68,13 @@ vec3 develop(vec3 c, bool raw, vec2 uv,
     s = mix(s, s * s * (3.0 - 2.0 * s), RAW_S_CURVE);              // gentle S-curve
     s = mix(vec3(dot(s, LUMA)), s, RAW_SATURATION);
   }
+  return s;
+}
 
-  // Tone sliders, each limited to its own part of the tonal range by a mask on brightness.
+// The tonal adjustments. They do not commute (lifting shadows then adding contrast is not the same as the
+// reverse), so the global edit applies them first and then every mask in turn, on top of the result so far.
+vec3 tone(vec3 s, float hl, float sh, float wh, float bl, float con, float sat){
+  // Each slider is limited to its own part of the tonal range by a mask on brightness.
   float y = dot(s, LUMA);
   float blacksMask = 1.0 - smoothstep(0.0, 0.25, y);
   float shadowsMask = smoothstep(0.0, 0.15, y) * (1.0 - smoothstep(0.30, 0.65, y));
@@ -86,19 +92,36 @@ void main(){
   bool raw = uLinearInput > 0.5;
   vec3 lin = raw ? t.rgb : toLinear(t.rgb);
 
-  // Local adjustments: each mask adds its own parameter offsets, weighted by the mask value at this pixel.
-  vec4 maskValue = texture(uMasks, vUv);
-  vec4 weight = mix(maskValue, 1.0 - maskValue, uMaskInvert) * uMaskAmount;
-  float p[10] = float[10](uExposure, uContrast, uHighlights, uShadows, uWhites, uBlacks, uTemperature, uTint, uSaturation, uVignette);
-  for (int i = 0; i < 4; i++) {
-    for (int k = 0; k < 10; k++) p[k] += weight[i] * uMaskDelta[i * 10 + k];
-  }
+  vec4 maskA = texture(uMasks, vec3(vUv, 0.0));   // masks 1 to 4
+  vec4 maskB = texture(uMasks, vec3(vUv, 1.0));   // masks 5 to 8
+  vec4 weightA = mix(maskA, 1.0 - maskA, uMaskInvert[0]) * uMaskAmount[0];
+  vec4 weightB = mix(maskB, 1.0 - maskB, uMaskInvert[1]) * uMaskAmount[1];
+  float weight[8] = float[8](weightA.x, weightA.y, weightA.z, weightA.w, weightB.x, weightB.y, weightB.z, weightB.w);
 
   vec3 shown;
   if (gl_FragCoord.x < uSplitX) {                                  // the "before" side of the comparison
-    shown = raw ? develop(lin, true, vUv, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) : t.rgb;
+    shown = raw ? base(lin, true, vUv, 0.0, 0.0, 0.0, 0.0, 0.0) : t.rgb;
   } else {
-    shown = develop(lin, raw, vUv, p[0], p[6], p[7], p[9], p[2], p[3], p[4], p[5], p[1], p[8]);
+    // Light-based offsets of all masks are summed, weighted by each mask's value at this pixel.
+    float ev = uExposure; float temp = uTemperature; float tint = uTint; float vig = uVignette; float hl = uHighlights;
+    for (int i = 0; i < 8; i++) {
+      ev += weight[i] * uMaskDelta[i * 10];
+      hl += weight[i] * uMaskDelta[i * 10 + 2];
+      temp += weight[i] * uMaskDelta[i * 10 + 6];
+      tint += weight[i] * uMaskDelta[i * 10 + 7];
+      vig += weight[i] * uMaskDelta[i * 10 + 9];
+    }
+    vec3 s = base(lin, raw, vUv, ev, temp, tint, vig, hl);
+    s = tone(s, uHighlights, uShadows, uWhites, uBlacks, uContrast, uSaturation);
+    // Tonal offsets are applied mask by mask. The last mask in the list goes first and the first one
+    // ends up on top, like layers, so the order of the masks matters where they overlap.
+    for (int j = 7; j >= 0; j--) {
+      if (weight[j] > 0.0) {
+        int o = j * 10;
+        s = mix(s, tone(s, uMaskDelta[o + 2], uMaskDelta[o + 3], uMaskDelta[o + 4], uMaskDelta[o + 5], uMaskDelta[o + 1], uMaskDelta[o + 8]), weight[j]);
+      }
+    }
+    shown = s;
   }
 
   if (uClip > 0.5) {                                               // thresholds match core/histogram.ts
@@ -107,7 +130,9 @@ void main(){
     else if (m <= 0.005) shown = vec3(0.1, 0.3, 1.0);
   }
   if (uMaskOverlay >= 0) {                                         // red tint where the selected mask applies
-    float inside = uMaskInvert[uMaskOverlay] > 0.5 ? 1.0 - maskValue[uMaskOverlay] : maskValue[uMaskOverlay];
+    vec4 overlayMask = uMaskOverlay < 4 ? maskA : maskB;
+    float value = overlayMask[uMaskOverlay & 3];
+    float inside = uMaskInvert[uMaskOverlay >> 2][uMaskOverlay & 3] > 0.5 ? 1.0 - value : value;
     shown = mix(shown, vec3(1.0, 0.1, 0.1), 0.55 * inside);
   }
   o = vec4(mix(uBackground, shown, t.a), 1.0);                     // transparent PNGs show the background

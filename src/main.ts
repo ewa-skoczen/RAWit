@@ -13,7 +13,7 @@ import { decodeRawAuto, uploadRaw } from './raw/load-raw';
 import { EditHistory } from './state/edit-history';
 import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
 import { defaultState, parseState, serializeState, type EditState } from './state/edit-state';
-import { MAX_MASKS, createMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
+import { MAX_MASKS, createMask, moveMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
 import { deletePreset, listPresets, savePreset } from './state/presets';
 import { createCompare } from './ui/compare';
@@ -250,6 +250,15 @@ const masksPanel = createMasksPanel(el('masks'), {
   add: addMask,
   select: (id) => { selectedMaskId = id; refreshSelection(); },
   remove: removeMask,
+  move: (id, direction) => {
+    const mask = state().masks.find((m) => m.id === id);
+    const moved = moveMask(state().masks, id, direction);
+    if (mask && moved !== state().masks) applyState({ ...state(), masks: [...moved] }, `Move ${mask.name} ${direction < 0 ? 'up' : 'down'}`);
+  },
+  rename: (id, name) => {
+    const mask = state().masks.find((m) => m.id === id);
+    if (mask && name !== mask.name) updateMask(id, (m) => ({ ...m, name }), `Rename ${mask.name} to ${name}`);
+  },
   update: (id, change) => {
     const mask = state().masks.find((m) => m.id === id);
     if (!mask) return;
