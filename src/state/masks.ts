@@ -1,5 +1,7 @@
 import { clamp } from '../lib/math';
+import { defaultCurve, sanitizeCurve, type ToneCurve } from './curve';
 import { defaultParams, type EditParams } from './edit-params';
+import { defaultHsl, sanitizeHsl, type HslAdjust } from './hsl';
 import { sanitizeParams } from './serialize';
 
 /** The most masks one photo can have. They share a two-layer texture: four masks per layer, one per color channel. */
@@ -35,6 +37,9 @@ export interface Mask {
   geometry: number[];
   strokes: BrushStroke[];
   delta: EditParams;
+  /** Tone curve and HSL changes that apply only where the mask is. */
+  curve: ToneCurve;
+  hsl: HslAdjust;
 }
 
 const KINDS: readonly MaskKind[] = ['brush', 'linear', 'radial'];
@@ -43,7 +48,7 @@ const MAX_POINTS = 30000; // numbers per stroke, so 10,000 points
 
 export function createMask(kind: MaskKind, name: string, geometry: number[] = []): Mask {
   const id = `mask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  return { id, name, kind, amount: 100, invert: false, feather: 50, geometry, strokes: [], delta: defaultParams() };
+  return { id, name, kind, amount: 100, invert: false, feather: 50, geometry, strokes: [], delta: defaultParams(), curve: defaultCurve(), hsl: defaultHsl() };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
@@ -98,6 +103,8 @@ export function sanitizeMasks(input: unknown): Mask[] {
       geometry,
       strokes,
       delta: sanitizeParams(item.delta),
+      curve: sanitizeCurve(item.curve),
+      hsl: sanitizeHsl(item.hsl),
     });
   }
   return masks;

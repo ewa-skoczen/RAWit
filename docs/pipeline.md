@@ -14,7 +14,7 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 | 8 | Blacks, shadows, highlights, whites, each limited by a brightness mask | sRGB |
 | 9 | Contrast around mid-gray | sRGB |
 | 10 | Saturation (distance from luma) | sRGB |
-| 11 | Local masks: tonal offsets, mask by mask (see below) | sRGB |
+| 11 | Local masks: tonal offsets, then the mask's own HSL and curve, mask by mask (see below) | sRGB |
 | 12 | HSL: hue, saturation and luminance per color range | sRGB |
 | 13 | Tone curve: master curve, then one curve per channel | sRGB |
 
@@ -39,6 +39,7 @@ Both change the whole photo (a mask cannot carry them) and run last, on the disp
 
 - **HSL** (`hslAdjust` in `src/core/shaders.ts`, with a CPU twin `applyHsl` in `src/state/hsl.ts` that the unit tests use). A pixel is converted to HSL. Its hue is placed between two neighboring color ranges (red 0°, orange 30°, yellow 60°, green 120°, aqua 180°, blue 240°, purple 270°, magenta 300°) and the change is a smooth blend of the two, so there are no steps between ranges. Hue moves by up to 30° at ±100, saturation scales by 0 to 2, and luminance moves lightness half way to white or black. Pixels with little saturation are mostly left alone, because their hue is noise and shifting it would add color casts to gray areas. The step is skipped entirely when every slider is zero.
 - **Tone curve** (`src/state/curve.ts`). Each channel is a list of points joined by a monotone cubic spline, which cannot overshoot between points. The master curve and the red, green and blue curves are combined into one 256-texel lookup texture (`buildLut`) that the shader samples with linear filtering, so the cost is one texture read per channel whatever the number of points. A curve with no changes is not uploaded and the shader skips it. The 8-bit table is precise enough for 8-bit output; a float table would be the change to make if 16-bit export is added.
+- **On masks.** Every mask can carry its own curve and HSL changes. Inside the mask loop, after the mask's tonal offsets, its HSL and then its curve are applied to the mask's result, which is blended in at the mask's value like the rest. The photo-wide HSL and curve still run last, over everything, masked or not. Curves and HSL changes sit in two small textures, one row for the whole photo and one row per mask (`curveData` and `hslData` in `core/renderer.ts`), so the shader reads a mask's row by its index and the cost does not depend on the number of masks. A mask without a curve or HSL changes does no extra work.
 - The histogram and the export use the same shader, so they include both steps.
 
 ## Crop and straighten

@@ -3,7 +3,9 @@ import { computeHistogram, type Histogram } from './histogram';
 import type { RawMosaic } from '../raw/mosaic';
 import { emptyLocalAdjustments, type LocalAdjustments } from './local-adjustments';
 import { MaskAtlas } from './mask-atlas';
+import { MAX_MASKS } from '../state/masks';
 import { LUT_SIZE } from '../state/curve';
+import { HSL_BANDS } from '../state/hsl';
 import { FRONT_FRAG, FRONT_VERT } from './raw-frontend';
 import { FRAG, VERT } from './shaders';
 import type { View } from './view';
@@ -13,9 +15,12 @@ const UNIFORM_NAMES = [
   'uExposure', 'uContrast', 'uSaturation', 'uTemperature', 'uVignette', 'uTint', 'uHighlights', 'uShadows', 'uWhites', 'uBlacks', 'uSplitX', 'uClip', 'uBackground', 'uLinearInput',
   'uMasks', 'uMaskAmount', 'uMaskInvert', 'uMaskDelta', 'uMaskOverlay',
   'uSrc', 'uCropCenter', 'uRot', 'uOutside',
-  'uCurve', 'uCurveOn', 'uHsl', 'uHslOn',
+  'uCurve', 'uCurveOn', 'uHslTex', 'uHslOn', 'uMaskCurveOn', 'uMaskHslOn',
 ] as const;
 type UniformName = (typeof UNIFORM_NAMES)[number];
+
+/** Rows of the curve and HSL tables: the whole photo and every mask. */
+const LUT_ROWS = 1 + MAX_MASKS;
 
 /** Longest side of the small offscreen render used to compute the histogram. */
 const HISTOGRAM_SIZE = 256;
@@ -70,10 +75,16 @@ export class Renderer {
   private local: LocalAdjustments = emptyLocalAdjustments();
   private frontEnd: { program: WebGLProgram; uniforms: Record<string, WebGLUniformLocation | null> } | null = null;
   private target: RenderTarget | null = null;
-  /** The tone curve as a 256 × 1 lookup texture, and whether it does anything. */
+  /**
+   * Tone curves and HSL changes live in two small textures with one row for the whole photo (row 0) and
+   * one per mask (rows 1 to 8). They are kept here too, so a row can change without the others.
+   */
   private readonly curveTexture: WebGLTexture | null;
+  private readonly hslTexture: WebGLTexture | null;
+  private readonly curveData = new Uint8Array(LUT_ROWS * LUT_SIZE * 4);
+  private readonly hslData = new Float32Array(LUT_ROWS * HSL_BANDS.length * 4);
   private curveOn = false;
-  private hsl: Float32Array | null = null;
+  private hslOn = false;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
@@ -86,28 +97,45 @@ export class Renderer {
     // Float color buffers let us generate mipmaps for 16-bit float textures (RAW data).
     this.floatMipmaps = gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null;
     this.masks = new MaskAtlas(gl);
-    this.curveTexture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, LUT_SIZE, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(LUT_SIZE * 4));
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    this.curveTexture = this.createLookupTexture(gl.RGBA8, LUT_SIZE, gl.LINEAR);
+    this.hslTexture = this.createLookupTexture(gl.RGBA32F, HSL_BANDS.length, gl.NEAREST); // read with texelFetch, so no filtering
+    this.uploadLooks();
+  }
+
+  private createLookupTexture(format: number, width: number, filter: number): WebGLTexture | null {
+    const { gl } = this;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, LUT_ROWS);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  /** Sends both lookup tables to the GPU. They are small, so the whole table goes at once. */
+  private uploadLooks(): void {
+    const { gl } = this;
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LUT_SIZE, LUT_ROWS, gl.RGBA, gl.UNSIGNED_BYTE, this.curveData);
+    gl.bindTexture(gl.TEXTURE_2D, this.hslTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, HSL_BANDS.length, LUT_ROWS, gl.RGBA, gl.FLOAT, this.hslData);
+    if (this.texture) gl.bindTexture(gl.TEXTURE_2D, this.texture);
   }
 
   /** Sets the tone curve from a lookup table (see `buildLut`), or null for no curve. */
   setCurve(lut: Uint8Array | null): void {
-    const { gl } = this;
     this.curveOn = lut !== null;
-    if (!lut) return;
-    gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, LUT_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, lut);
-    if (this.texture) gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    if (lut) this.curveData.set(lut, 0);
+    this.uploadLooks();
   }
 
-  /** Sets the HSL changes (see `hslUniform`), or null for none. */
+  /** Sets the HSL changes of the whole photo (see `hslUniform`: three values per color range), or null for none. */
   setHsl(values: Float32Array | null): void {
-    this.hsl = values;
+    this.hslOn = values !== null;
+    if (values) for (let i = 0; i < HSL_BANDS.length; i++) this.hslData.set(values.subarray(i * 3, i * 3 + 3), i * 4);
+    this.uploadLooks();
   }
 
   setImage(bitmap: ImageBitmap): void {
@@ -264,6 +292,9 @@ export class Renderer {
   /** Sets the mask opacities and parameter offsets the develop shader applies. */
   setLocalAdjustments(local: LocalAdjustments): void {
     this.local = local;
+    this.curveData.set(local.curves, LUT_SIZE * 4);          // rows 1 to 8 belong to the masks
+    this.hslData.set(local.hsl, HSL_BANDS.length * 4);
+    this.uploadLooks();
   }
 
   /** Matches the drawing buffer to the element size and the screen pixel density. */
@@ -381,14 +412,18 @@ export class Renderer {
     gl.uniform1i(u.uMaskOverlay, overlay ? this.local.overlay : -1);
     gl.uniform1f(u.uOutside, overlay && this.showOutside ? 1 : 0);
 
-    // The tone curve on unit 2, and the HSL changes.
+    // Tone curves on unit 2 and HSL changes on unit 3, for the whole photo and for each mask.
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.curveTexture);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.hslTexture);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uCurve, 2);
+    gl.uniform1i(u.uHslTex, 3);
     gl.uniform1f(u.uCurveOn, this.curveOn ? 1 : 0);
-    gl.uniform3fv(u.uHsl, this.hsl ?? new Float32Array(24));
-    gl.uniform1f(u.uHslOn, this.hsl ? 1 : 0);
+    gl.uniform1f(u.uHslOn, this.hslOn ? 1 : 0);
+    gl.uniform4fv(u.uMaskCurveOn, this.local.curveOn);
+    gl.uniform4fv(u.uMaskHslOn, this.local.hslOn);
   }
 
   /** Sets where the frame sits on the target. The crop of `view` decides which part of the photo the frame shows. */

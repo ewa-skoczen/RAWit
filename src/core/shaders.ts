@@ -39,10 +39,12 @@ uniform vec4 uMaskInvert[2];  // 1 where a mask is inverted
 uniform float uMaskDelta[80]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
 uniform int uMaskOverlay;    // mask to show as a red overlay, -1 for none
 uniform float uOutside;      // 1 while cropping: the area around the turned photo is drawn dark
-uniform sampler2D uCurve;    // tone curve lookup table: 256 texels, one color channel each
-uniform float uCurveOn;      // 0 skips the curve
-uniform vec3 uHsl[8];        // hue, saturation, luminance change (-1 to 1) for each color range
-uniform float uHslOn;        // 0 skips the HSL step
+uniform sampler2D uCurve;    // tone curve lookup tables: 256 texels wide, one color channel each. Row 0 is the global curve, row 1 + n mask n
+uniform sampler2D uHslTex;   // HSL changes: 8 texels (one per color range) wide, hue, saturation, luminance (-1 to 1). Same rows
+uniform float uCurveOn;      // 0 skips the global curve
+uniform float uHslOn;        // 0 skips the global HSL step
+uniform vec4 uMaskCurveOn[2]; // 1 where a mask has a curve
+uniform vec4 uMaskHslOn[2];   // 1 where a mask has HSL changes
 in vec2 vUv; in vec2 vFrame; out vec4 o;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -124,14 +126,14 @@ vec3 hsl2rgb(vec3 c){
 }
 
 // The change at a hue is a blend of the two nearest color ranges, so there are no steps between them.
-vec3 hslAdjust(vec3 c){
+vec3 hslAdjust(vec3 c, int row){
   vec3 hsl = rgb2hsl(c);
   int i = 7;
   for (int j = 0; j < 8; j++) {
     if (hsl.x >= HSL_CENTER[j] && hsl.x < HSL_CENTER[j + 1]) { i = j; break; }
   }
   float t = smoothstep(0.0, 1.0, (hsl.x - HSL_CENTER[i]) / (HSL_CENTER[i + 1] - HSL_CENTER[i]));
-  vec3 adj = mix(uHsl[i], uHsl[(i + 1) & 7], t);
+  vec3 adj = mix(texelFetch(uHslTex, ivec2(i, row), 0).xyz, texelFetch(uHslTex, ivec2((i + 1) & 7, row), 0).xyz, t);
   float k = smoothstep(0.0, GRAY_THRESHOLD, hsl.y);
   float h = fract(hsl.x + adj.x * HUE_SHIFT * k);
   float s = clamp(hsl.y * (1.0 + adj.y * k), 0.0, 1.0);
@@ -139,9 +141,12 @@ vec3 hslAdjust(vec3 c){
   return clamp(hsl2rgb(vec3(h, s, l)), 0.0, 1.0);
 }
 
-vec3 curve(vec3 c){
+const float LUT_ROWS = 9.0;   // the global curve and eight masks
+
+vec3 curve(vec3 c, int row){
   vec3 x = c * (255.0 / 256.0) + 0.5 / 256.0;                      // aim at texel centers
-  return vec3(texture(uCurve, vec2(x.r, 0.5)).r, texture(uCurve, vec2(x.g, 0.5)).g, texture(uCurve, vec2(x.b, 0.5)).b);
+  float y = (float(row) + 0.5) / LUT_ROWS;                         // the middle of a row, so rows never blend
+  return vec3(texture(uCurve, vec2(x.r, y)).r, texture(uCurve, vec2(x.g, y)).g, texture(uCurve, vec2(x.b, y)).b);
 }
 
 void main(){
@@ -176,11 +181,14 @@ void main(){
     for (int j = 7; j >= 0; j--) {
       if (weight[j] > 0.0) {
         int o = j * 10;
-        s = mix(s, tone(s, uMaskDelta[o + 2], uMaskDelta[o + 3], uMaskDelta[o + 4], uMaskDelta[o + 5], uMaskDelta[o + 1], uMaskDelta[o + 8]), weight[j]);
+        vec3 m = tone(s, uMaskDelta[o + 2], uMaskDelta[o + 3], uMaskDelta[o + 4], uMaskDelta[o + 5], uMaskDelta[o + 1], uMaskDelta[o + 8]);
+        if (uMaskHslOn[j >> 2][j & 3] > 0.5) m = hslAdjust(m, j + 1);
+        if (uMaskCurveOn[j >> 2][j & 3] > 0.5) m = curve(m, j + 1);
+        s = mix(s, m, weight[j]);
       }
     }
-    if (uHslOn > 0.5) s = hslAdjust(s);
-    if (uCurveOn > 0.5) s = curve(s);
+    if (uHslOn > 0.5) s = hslAdjust(s, 0);
+    if (uCurveOn > 0.5) s = curve(s, 0);
     shown = s;
   }
 

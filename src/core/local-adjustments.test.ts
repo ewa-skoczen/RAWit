@@ -46,3 +46,23 @@ describe('mask limits', () => {
     expect(FRAG).toContain(`uMaskAmount[${MAX_MASKS / 4}]`);
   });
 });
+
+describe('curves and HSL of masks', () => {
+  it('are off for a plain mask', () => {
+    const local = buildLocalAdjustments([createMask('brush', 'B')], -1);
+    expect(local.curveOn[0]).toBe(0);
+    expect(local.hslOn[0]).toBe(0);
+  });
+  it('are packed per mask when they do something', () => {
+    const plain = createMask('brush', 'A');
+    const graded = createMask('brush', 'B');
+    graded.curve.rgb = [{ x: 0, y: 0.2 }, { x: 1, y: 1 }];
+    graded.hsl[1] = { hue: 50, sat: -100, lum: 25 };
+    const local = buildLocalAdjustments([plain, graded], -1);
+    expect(local.curveOn[1]).toBe(1);
+    expect(local.curves[1 * 256 * 4]).toBe(51);          // black is lifted to 0.2 on the second mask's row
+    expect(local.curves[0]).toBe(0);                      // the first mask's row is untouched
+    expect(local.hslOn[1]).toBe(1);
+    expect(Array.from(local.hsl.slice((1 * 8 + 1) * 4, (1 * 8 + 1) * 4 + 3))).toEqual([0.5, -1, 0.25]);
+  });
+});

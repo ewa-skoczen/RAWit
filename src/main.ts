@@ -13,8 +13,8 @@ import { decodeRawAuto, uploadRaw } from './raw/load-raw';
 import { EditHistory } from './state/edit-history';
 import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
 import { fitCrop, type Crop } from './state/crop';
-import { buildLut, isDefaultCurve } from './state/curve';
-import { hslUniform, isDefaultHsl } from './state/hsl';
+import { buildLut, defaultCurve, isDefaultCurve } from './state/curve';
+import { defaultHsl, hslUniform, isDefaultHsl } from './state/hsl';
 import { defaultState, parseState, serializeState, type EditState } from './state/edit-state';
 import { MAX_MASKS, createMask, moveMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
@@ -119,8 +119,17 @@ const panel = createPanel(el('controls'), (key: ParamKey, value: number) => {
   if (mask) updateMask(mask.id, (m) => ({ ...m, delta: { ...m.delta, [key]: value } }), `${mask.name}: ${label}`, `${mask.id}:${key}`);
   else applyParams({ ...state().params, [key]: value }, label, key);
 });
-const curveEditor = createCurveEditor(el('curve'), (curve, label, key) => applyState({ ...state(), curve }, label, key));
-const hslPanel = createHslPanel(el('hsl'), (hsl, label, key) => applyState({ ...state(), hsl }, label, key));
+// With a mask selected the curve and HSL panels edit that mask, like the sliders do.
+const curveEditor = createCurveEditor(el('curve'), (curve, label, key) => {
+  const mask = selectedMask();
+  if (mask) updateMask(mask.id, (m) => ({ ...m, curve }), `${mask.name}: ${label}`, key && `${mask.id}:${key}`);
+  else applyState({ ...state(), curve }, label, key);
+});
+const hslPanel = createHslPanel(el('hsl'), (hsl, label, key) => {
+  const mask = selectedMask();
+  if (mask) updateMask(mask.id, (m) => ({ ...m, hsl }), `${mask.name}: ${label}`, key && `${mask.id}:${key}`);
+  else applyState({ ...state(), hsl }, label, key);
+});
 const historyPanel = createHistoryPanel(el('history'), (index) => {
   editHistory.jump(index);
   onStateChanged();
@@ -162,8 +171,9 @@ function syncMasks(): void {
 /** Brings the tone curve and HSL panels and the shader in line with the edit state. */
 function syncLook(): void {
   const { curve, hsl } = state();
-  curveEditor.render(curve);
-  hslPanel.render(hsl);
+  const mask = selectedMask();
+  curveEditor.render(mask ? mask.curve : curve);
+  hslPanel.render(mask ? mask.hsl : hsl);
   renderer?.setCurve(isDefaultCurve(curve) ? null : buildLut(curve));
   renderer?.setHsl(isDefaultHsl(hsl) ? null : hslUniform(hsl));
 }
@@ -181,8 +191,6 @@ function refreshSelection(): void {
   el('resetAll').textContent = mask ? 'Reset mask' : 'Reset all';
   canvas.classList.toggle('tool', mask !== undefined);
   if (!mask) el('brushCursor').hidden = true;
-  el('curveGroup').hidden = mask !== undefined; // the curve and HSL change the whole photo, not a mask
-  el('hslGroup').hidden = mask !== undefined;
   renderMasksPanel();
   syncMasks();
   syncLook();
@@ -229,7 +237,7 @@ function redo(): void { if (!cropTool?.active && editHistory.redo()) onStateChan
 
 el('resetAll').addEventListener('click', () => {
   const mask = selectedMask();
-  if (mask) updateMask(mask.id, (m) => ({ ...m, delta: defaultParams() }), `Reset ${mask.name}`);
+  if (mask) updateMask(mask.id, (m) => ({ ...m, delta: defaultParams(), curve: defaultCurve(), hsl: defaultHsl() }), `Reset ${mask.name}`);
   else applyParams(defaultParams(), 'Reset all');
 });
 el('undo').addEventListener('click', undo);

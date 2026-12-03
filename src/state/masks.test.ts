@@ -82,3 +82,20 @@ describe('moveMask', () => {
     expect(masks.map((m) => m.name)).toEqual(['a', 'b']);
   });
 });
+
+describe('curve and HSL on a mask', () => {
+  it('start neutral and survive sanitizing', () => {
+    const mask = createMask('radial', 'R', [0.5, 0.5, 0.2, 0.2]);
+    mask.curve.rgb = [{ x: 0, y: 0 }, { x: 0.5, y: 0.7 }, { x: 1, y: 1 }];
+    mask.hsl[2] = { hue: 10, sat: -20, lum: 5 };
+    const [clean] = sanitizeMasks(JSON.parse(JSON.stringify([mask])));
+    expect(clean.curve).toEqual(mask.curve);
+    expect(clean.hsl).toEqual(mask.hsl);
+  });
+  it('are filled in for masks saved before they existed', () => {
+    const old = { id: 'a', name: 'Old', kind: 'radial', geometry: [0.5, 0.5, 0.2, 0.2], delta: {} };
+    const [mask] = sanitizeMasks([old]);
+    expect(mask.curve.rgb).toHaveLength(2);
+    expect(mask.hsl).toHaveLength(8);
+  });
+});
