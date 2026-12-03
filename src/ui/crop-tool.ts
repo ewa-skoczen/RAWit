@@ -252,6 +252,33 @@ export function createCropTool(options: CropToolOptions): CropTool {
   overlay.addEventListener('pointerup', release);
   overlay.addEventListener('pointercancel', release);
 
+  /* The bar can be dragged by its grip, for photos whose top handles it would cover. */
+  const grip = el('cropGrip');
+  const stage = el('stage');
+  let barDrag: { dx: number; dy: number } | null = null;
+  grip.addEventListener('pointerdown', (e) => {
+    const box = bar.getBoundingClientRect();
+    const stageBox = stage.getBoundingClientRect();
+    // Switch from the centered layout to explicit coordinates, keeping the bar where it is.
+    bar.style.transform = 'none';
+    bar.style.left = `${box.left - stageBox.left}px`;
+    bar.style.top = `${box.top - stageBox.top}px`;
+    barDrag = { dx: e.clientX - box.left, dy: e.clientY - box.top };
+    grip.setPointerCapture(e.pointerId);
+    bar.classList.add('moving');
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!barDrag) return;
+    const stageBox = stage.getBoundingClientRect();
+    const x = Math.min(Math.max(0, e.clientX - stageBox.left - barDrag.dx), Math.max(0, stageBox.width - bar.offsetWidth));
+    const y = Math.min(Math.max(0, e.clientY - stageBox.top - barDrag.dy), Math.max(0, stageBox.height - bar.offsetHeight));
+    bar.style.left = `${x}px`;
+    bar.style.top = `${y}px`;
+  });
+  const endBarDrag = (): void => { barDrag = null; bar.classList.remove('moving'); };
+  grip.addEventListener('pointerup', endBarDrag);
+  grip.addEventListener('pointercancel', endBarDrag);
+
   /* Bar controls */
   aspectSelect.addEventListener('change', () => setAspect(aspectSelect.value as Aspect));
 
