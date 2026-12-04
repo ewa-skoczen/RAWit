@@ -1,7 +1,6 @@
 import type { Renderer } from '../core/renderer';
 import type { View } from '../core/view';
 import { el } from '../lib/dom';
-import type { EditParams } from '../state/edit-params';
 
 /** Edge of the magnifier on screen, in CSS pixels. */
 const SIZE = 240;
@@ -12,7 +11,6 @@ export interface MagnifierOptions {
   renderer: Renderer;
   view: View;
   canvas: HTMLCanvasElement;
-  params: () => EditParams;
   /** True while something else owns the pointer (cropping, painting a mask). The magnifier stays out of the way. */
   blocked: () => boolean;
 }
@@ -47,7 +45,7 @@ export function createMagnifier(options: MagnifierOptions) {
 
     const dpr = window.devicePixelRatio || 1;
     const size = Math.round(SIZE * dpr);
-    const pixels = renderer.readRegion(view, options.params(), frame.x, frame.y, magnification, size);
+    const pixels = renderer.readRegion(view, frame.x, frame.y, magnification, size);
     if (!pixels) { hide(); return; }
     // Both sides are checked: a new canvas is 300 × 150, so a width of 300 alone does not mean it is ready.
     if (picture.width !== size || picture.height !== size) { picture.width = size; picture.height = size; }

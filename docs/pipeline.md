@@ -20,20 +20,16 @@ The order of operations in `src/core/shaders.ts` (`develop()`). Update this file
 
 Noise reduction and sharpening are not steps of `develop()`. They are passes that run before it (see "Render graph"), and the steps above read their result.
 
-## Local adjustments (masks)
+## Masks
 
-Every pixel gets its own effective edit. What a mask changes depends on the kind of adjustment:
+A mask belongs to a layer (see "Layers"): it decides where that layer shows, and by how much. A layer has at most one mask. The mask is not part of `develop()` any more. The develop shader gives one layer its own edit, and the composite pass multiplies the layer's weight by the mask's value at that pixel.
 
-- **Light-based adjustments** (white balance, exposure, the highlight knee, vignette) multiply the light. They commute, so the offsets of all masks are simply added to the global values, each weighted by the mask's value at that pixel, before the base look runs. Order makes no difference here.
-- **Tonal adjustments** (blacks, shadows, highlights, whites, contrast, saturation) do not commute. They run after the base look: first the global edit, then every mask in turn, each blending its result in at the mask's value. The last mask in the list is applied first and the first one ends up on top, like layers, so **the order of the masks matters where they overlap**.
-
-No extra pass is needed. The develop shader runs once per pixel.
-
-- Up to eight masks share a two-layer RGBA8 texture array, four masks per layer and one per color channel (`src/core/mask-atlas.ts`). It is at most 3072 px on the long edge and smoothly interpolated, so soft masks stay soft in full-size exports. Moving a mask in the list redraws the channels it swaps from the stored data.
+- Up to eight masks share a two-layer RGBA8 texture array, four per color channel group and one per channel (`src/core/mask-atlas.ts`). The slot of a mask is the index of its layer in the stack, so the stack and the atlas are limited to eight layers together. It is at most 3072 px on the long edge and smoothly interpolated, so soft masks stay soft in full-size exports. Moving a layer redraws the channels it swaps from the stored data.
 - Brush strokes are drawn on the GPU as instanced soft stamps along the path (`stamp-walker.ts` spaces them). The strokes themselves are stored as plain data (normalized coordinates), so they survive undo, saving and export, and the texture can always be rebuilt from them.
 - Gradients are computed per pixel from two points (linear) or a center and radii (radial), not stored as pixels.
-- Invert and amount are applied in the shader, so changing them never redraws a mask.
-- The red overlay is a preview aid and is left out of exports and histograms.
+- Invert and amount are applied in the composite shader, so changing them never redraws a mask.
+- A mask lives in photo space, like layer pictures, so it follows the photo through a crop or a turn. It does not follow a picture layer that is moved.
+- The red overlay is a preview aid (`FINISH_FRAG`) and is left out of exports and histograms.
 
 ## HSL and tone curve
 
@@ -76,6 +72,25 @@ Works in an sRGB-like encoding (RAW data is encoded first and decoded after), wh
 ### Sharpening
 
 An unsharp mask on brightness only, so colors get no fringes. The photo is blurred with a Gaussian of the chosen radius, and the difference between the photo and the blur is added back, times the amount. Masking measures how much brightness changes around the pixel and fades the sharpening out in flat areas. A higher masking value also protects stronger noise. The result is limited so there are no strong halos. Sharpening runs after noise reduction, so grain is not sharpened.
+
+## Layers
+
+The edit state is a stack of layers (`state/layers.ts`), bottom to top. The first one is the photo itself, the master: it defines the canvas size, cannot be moved or deleted, and the crop applies to the whole stack. Every layer has its own edit (sliders, tone curve, HSL, and for picture layers noise reduction and sharpening), its own blend mode and opacity, and an optional mask.
+
+There are two kinds:
+
+- **Picture layers** show a picture. The photo layer shows the opened photo. A duplicate of it shares the same decoded texture but has its own edit and mask. An added picture (a texture, a sky, a logo) has a place on the photo: center, width in units of the long edge, rotation.
+- **Adjustment layers** have no picture. Their edit applies to everything below them, limited by their mask. The develop shader reads the accumulated result instead of the photo (`uScreenSource`). They have no noise reduction or sharpening: those would depend on a composite that changes with every edit below.
+
+How it is drawn (`core/layer-shader.ts`, `Renderer.renderScene`):
+
+- A stack with only the plain photo is developed straight into the canvas. Otherwise two scratch targets (RGBA16F when the GPU can render to floats) are swapped. The first plain photo layer is developed straight into the accumulator. Every later layer is developed into a third target, then `LAYER_FRAG` blends it over the accumulator: the mask weight and the opacity decide how much of the blend replaces the base.
+- Blending happens in sRGB, because the blend formulas (Multiply, Screen, Overlay, Soft light, Hard light, Darken, Lighten, Difference, Color, Luminosity) are defined for display values. They are the formulas of the W3C Compositing and Blending specification, which match Photoshop. `state/blend.ts` has a CPU version of each, and a GPU test compares the two.
+- Each layer has its own row in the curve and HSL lookup textures (`LUT_ROWS`), selected by `uRow`.
+- Noise reduction and sharpening run per picture layer before develop. Each layer has its own render graph (`Renderer.setLayerPasses`), keyed by the layer id and its settings, so only a layer whose settings changed is computed again.
+- Pictures are sampled with mipmaps and straight (not premultiplied) alpha. Pictures are scaled to at most 4096 px on the long edge (about 64 MB of GPU memory each) and stored in IndexedDB per photo. The edit state keeps only a reference (`imageId`), so history snapshots stay small.
+- The edit file keeps the crop and the photo, adjustment and photo-duplicate layers. Added pictures are not part of it.
+- Older edit files and saved sessions (global edit plus a list of masks) are migrated: the global edit becomes the photo layer, and every mask becomes an adjustment layer with the mask's offsets. Only seven of them fit, because the photo takes one of the eight slots.
 
 ## Why this order
 

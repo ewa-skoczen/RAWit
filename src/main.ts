@@ -1,5 +1,4 @@
 import './style.css';
-import { buildLocalAdjustments } from './core/local-adjustments';
 import { Renderer } from './core/renderer';
 import { View } from './core/view';
 import { exportToBlob } from './export/export-image';
@@ -12,13 +11,17 @@ import { extractEmbeddedPreview, findJpegStarts } from './raw/embedded-preview';
 import { RAW_EXTENSIONS, isRawFile } from './raw/is-raw';
 import { decodeRawAuto, uploadRaw } from './raw/load-raw';
 import { EditHistory } from './state/edit-history';
-import { SLIDERS, defaultParams, type EditParams, type ParamKey } from './state/edit-params';
+import { SLIDERS, type ParamKey } from './state/edit-params';
 import { fitCrop, type Crop } from './state/crop';
-import { buildLut, defaultCurve, isDefaultCurve } from './state/curve';
-import { defaultHsl, hslUniform, isDefaultHsl } from './state/hsl';
 import { defaultState, parseState, serializeState, type EditState } from './state/edit-state';
-import { MAX_MASKS, createMask, moveMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
+import { MAX_MASKS, createMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
+import {
+  BASE_LAYER_ID, MAX_LAYERS, createAdjustmentLayer, createImageLayer, defaultLayerEdit, duplicateLayer, hasPicture, isBaseLayer,
+  moveLayer, newImageId, showsPhoto, usedImages, type Layer, type LayerEdit,
+} from './state/layers';
+import { decodeLayerImage, loadLayerImage, pruneLayerImages, saveLayerImage } from './layers/layer-images';
+import { createLayersPanel } from './ui/layers-panel';
 import { deletePreset, listPresets, savePreset } from './state/presets';
 import { createCompare } from './ui/compare';
 import { createCropTool, type CropTool } from './ui/crop-tool';
@@ -51,14 +54,15 @@ let imageId: string | null = null;
 let imageName = 'photo';
 let showClipping = false;
 
-/* Masks: which one is selected, whether its overlay is shown, and the brush the next stroke will use. */
-let selectedMaskId: string | null = null;
+/* Layers: which one is selected, whether its mask is being edited on the photo, and the brush the next stroke will use. */
+let selectedLayerId = BASE_LAYER_ID;
+/** A layer with a mask is always ready for painting or dragging its gradient on the photo, except while cropping. */
+const maskEditing = (): boolean => selectedMask() !== null && !(cropTool?.active ?? false);
 let showMaskOverlay = true;
 const brush: BrushSettings = { size: 0.05, hardness: 0.5, flow: 1, erase: false };
-const selectedMask = (): Mask | undefined => state().masks.find((mask) => mask.id === selectedMaskId);
+const selectedLayer = (): Layer => state().layers.find((layer) => layer.id === selectedLayerId) ?? state().layers[0];
+const selectedMask = (): Mask | null => selectedLayer().mask;
 const KIND_LABEL: Record<MaskKind, string> = { brush: 'Brush', linear: 'Linear gradient', radial: 'Radial gradient' };
-const MASK_HIDDEN: ReadonlySet<ParamKey> = new Set<ParamKey>(['vignette']); // a vignette is not local
-const NONE_HIDDEN: ReadonlySet<ParamKey> = new Set<ParamKey>();
 
 function createRenderer(): Renderer | null {
   try {
@@ -87,7 +91,7 @@ function render(): void {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    renderer.draw(view, state().params, compare.split, showClipping);
+    renderer.draw(view, compare.split, showClipping);
     cropTool?.redraw();
     magnifier?.refresh();
     el('zoomLabel').textContent = view.hasImage ? `Zoom ${view.percent}%` : '';
@@ -113,32 +117,20 @@ function updateHistogram(): void {
   histogramQueued = true;
   requestAnimationFrame(() => {
     histogramQueued = false;
-    histogram.draw(renderer.readHistogram(view, state().params));
+    histogram.draw(renderer.readHistogram(view));
   });
 }
 
 /* Edit state: every change goes through applyState so history, UI and storage stay in sync. */
 const labels = new Map(SLIDERS.map((slider) => [slider.key, slider.label] as const));
 const panel = createPanel(el('controls'), (key: ParamKey, value: number) => {
-  const mask = selectedMask();
-  const label = labels.get(key) ?? key;
-  // With a mask selected the sliders edit that mask's offsets instead of the global edit.
-  if (mask) updateMask(mask.id, (m) => ({ ...m, delta: { ...m.delta, [key]: value } }), `${mask.name}: ${label}`, `${mask.id}:${key}`);
-  else applyParams({ ...state().params, [key]: value }, label, key);
+  editSelected((edit) => ({ ...edit, params: { ...edit.params, [key]: value } }), labels.get(key) ?? key, key);
 });
-// With a mask selected the curve and HSL panels edit that mask, like the sliders do.
-const curveEditor = createCurveEditor(el('curve'), (curve, label, key) => {
-  const mask = selectedMask();
-  if (mask) updateMask(mask.id, (m) => ({ ...m, curve }), `${mask.name}: ${label}`, key && `${mask.id}:${key}`);
-  else applyState({ ...state(), curve }, label, key);
-});
-const hslPanel = createHslPanel(el('hsl'), (hsl, label, key) => {
-  const mask = selectedMask();
-  if (mask) updateMask(mask.id, (m) => ({ ...m, hsl }), `${mask.name}: ${label}`, key && `${mask.id}:${key}`);
-  else applyState({ ...state(), hsl }, label, key);
-});
-const denoisePanel = createDenoisePanel(el('denoise'), (denoise, label, key) => applyState({ ...state(), denoise }, label, key));
-const sharpenPanel = createSharpenPanel(el('sharpen'), (sharpen, label, key) => applyState({ ...state(), sharpen }, label, key));
+// The curve, HSL, noise reduction and sharpening panels edit the selected layer, like the sliders do.
+const curveEditor = createCurveEditor(el('curve'), (curve, label, key) => editSelected((edit) => ({ ...edit, curve }), label, key));
+const hslPanel = createHslPanel(el('hsl'), (hsl, label, key) => editSelected((edit) => ({ ...edit, hsl }), label, key));
+const denoisePanel = createDenoisePanel(el('denoise'), (denoise, label, key) => editSelected((edit) => ({ ...edit, denoise }), label, key));
+const sharpenPanel = createSharpenPanel(el('sharpen'), (sharpen, label, key) => editSelected((edit) => ({ ...edit, sharpen }), label, key));
 const historyPanel = createHistoryPanel(el('history'), (index) => {
   editHistory.jump(index);
   onStateChanged();
@@ -162,19 +154,19 @@ const sameShape = (a: ShapeKey | null, b: ShapeKey | null): boolean =>
   a === b || (a !== null && b !== null && a.kind === b.kind && a.strokes === b.strokes && a.geometry === b.geometry && a.feather === b.feather);
 const rendered: Array<ShapeKey | null> = Array.from({ length: MAX_MASKS }, () => null);
 
-/** Brings the mask texture and the shader's local adjustments in line with the edit state. */
+/** Brings the mask texture in line with the layers: the mask of the layer at index i lives in channel i. */
 function syncMasks(): void {
   if (!renderer) return;
-  const { masks } = state();
+  const { layers } = state();
   for (let channel = 0; channel < MAX_MASKS; channel++) {
-    const mask: Mask | undefined = masks[channel];
+    const mask: Mask | undefined = layers[channel]?.mask ?? undefined;
     const key = mask ? shapeKey(mask) : null;
     if (sameShape(rendered[channel], key)) continue;
     renderer.masks.rebuild(channel, mask);
     rendered[channel] = key;
   }
-  const overlay = showMaskOverlay ? masks.findIndex((mask) => mask.id === selectedMaskId) : -1;
-  renderer.setLocalAdjustments(buildLocalAdjustments(masks, overlay));
+  const index = layers.findIndex((layer) => layer.id === selectedLayer().id);
+  renderer.setMaskOverlay(maskEditing() && showMaskOverlay && layers[index]?.mask ? index : -1);
 }
 
 /*
@@ -182,12 +174,12 @@ function syncMasks(): void {
  * run on every slider step: a change waits until the sliders rest, and the old result stays on screen until
  * the new one is ready. Only the passes that changed are computed again.
  */
-const OFF = 'off';
-const passKey = (s: EditState): string => {
-  const { denoise: d, sharpen: h } = s;
-  return `${isNeutralDenoise(d) ? OFF : `${d.luminance}|${d.detail}|${d.color}`}#${isNeutralSharpen(h) ? OFF : `${h.amount}|${h.radius}|${h.masking}`}`;
-};
-const NO_PASSES = passKey(defaultState());
+const NO_PASSES = '';
+/** Describes which layers have noise reduction or sharpening on, and with what settings. */
+const passKey = (s: EditState): string => s.layers
+  .filter((layer) => layer.kind === 'image' && (!isNeutralDenoise(layer.edit.denoise) || !isNeutralSharpen(layer.edit.sharpen)))
+  .map(({ id, edit: { denoise: d, sharpen: h } }) => `${id}=${isNeutralDenoise(d) ? 'off' : `${d.luminance}|${d.detail}|${d.color}`}#${isNeutralSharpen(h) ? 'off' : `${h.amount}|${h.radius}|${h.masking}`}`)
+  .join(';');
 let appliedPasses = NO_PASSES;
 let passTimer = 0;
 let passRun: Promise<void> = Promise.resolve();
@@ -203,12 +195,11 @@ function schedulePasses(): void {
 
 async function runPasses(): Promise<void> {
   if (!renderer) return;
-  const { denoise, sharpen } = state();
   const wanted = passKey(state());
   if (wanted === appliedPasses) return;
   setPassStatus('Processing…');
   try {
-    if (await renderer.setPasses({ denoise, sharpen })) {
+    if (await renderer.setLayerPasses(state().layers)) {
       appliedPasses = wanted;
       setPassStatus(wanted === NO_PASSES ? '' : 'Applied.');
       render();
@@ -228,35 +219,34 @@ async function settlePasses(): Promise<void> {
   if (passKey(state()) !== appliedPasses) await runPasses();
 }
 
-/** Brings the tone curve and HSL panels and the shader in line with the edit state. */
+/** Brings the sliders, curve, HSL, noise reduction and sharpening panels in line with the selected layer. */
 function syncLook(): void {
-  const { curve, hsl } = state();
-  const mask = selectedMask();
-  curveEditor.render(mask ? mask.curve : curve);
-  hslPanel.render(mask ? mask.hsl : hsl);
-  denoisePanel.render(state().denoise);
-  sharpenPanel.render(state().sharpen);
-  // Noise reduction and sharpening belong to the whole photo.
-  el('denoiseGroup').hidden = mask !== undefined;
-  el('sharpenGroup').hidden = mask !== undefined;
-  renderer?.setCurve(isDefaultCurve(curve) ? null : buildLut(curve));
-  renderer?.setHsl(isDefaultHsl(hsl) ? null : hslUniform(hsl));
+  const layer = selectedLayer();
+  const { edit } = layer;
+  panel.sync(edit.params);
+  curveEditor.render(edit.curve);
+  hslPanel.render(edit.hsl);
+  denoisePanel.render(edit.denoise);
+  sharpenPanel.render(edit.sharpen);
+  // An adjustment layer has no picture of its own to clean or sharpen, it works on whatever is below it.
+  el('denoiseGroup').hidden = layer.kind === 'adjustment';
+  el('sharpenGroup').hidden = layer.kind === 'adjustment';
 }
 
 function renderMasksPanel(): void {
-  masksPanel.render({ masks: state().masks, selectedId: selectedMask()?.id ?? null, overlay: showMaskOverlay, brush });
+  masksPanel.render({ layer: selectedLayer(), editing: maskEditing(), overlay: showMaskOverlay, brush });
 }
 
-/** Updates everything that depends on which mask is selected, which is not part of the history. */
+/** Updates everything that depends on which layer is selected, which is not part of the history. */
 function refreshSelection(): void {
-  const mask = selectedMask();
-  panel.sync(mask ? mask.delta : state().params);
-  panel.setHidden(mask ? MASK_HIDDEN : NONE_HIDDEN);
-  el('editTitle').textContent = mask ? mask.name : 'Edit';
-  el('resetAll').textContent = mask ? 'Reset mask' : 'Reset all';
-  canvas.classList.toggle('tool', mask !== undefined);
-  if (!mask) el('brushCursor').hidden = true;
+  const layer = selectedLayer();
+  selectedLayerId = layer.id;
+  el('editTitle').textContent = isBaseLayer(layer) ? 'Edit' : `Edit: ${layer.name}`;
+  el('resetAll').textContent = isBaseLayer(layer) ? 'Reset all' : 'Reset layer';
+  canvas.classList.toggle('tool', maskEditing());
+  if (!maskEditing()) el('brushCursor').hidden = true;
   renderMasksPanel();
+  renderLayersPanel();
   syncMasks();
   syncLook();
   render();
@@ -278,7 +268,8 @@ function syncFrame(): void {
 
 function onStateChanged(): void {
   syncFrame();
-  if (selectedMaskId && !selectedMask()) selectedMaskId = null; // undo, import or deletion removed it
+  if (!state().layers.some((layer) => layer.id === selectedLayerId)) { selectedLayerId = BASE_LAYER_ID; } // undo, import or deletion removed it
+  syncLayers();
   historyPanel.update(editHistory.list, editHistory.position);
   el<HTMLButtonElement>('undo').disabled = !editHistory.canUndo;
   el<HTMLButtonElement>('redo').disabled = !editHistory.canRedo;
@@ -292,32 +283,36 @@ function applyState(next: EditState, label: string, key?: string): void {
   editHistory.push(label, next, key);
   onStateChanged();
 }
-function applyParams(params: EditParams, label: string, key?: string): void {
-  applyState({ ...state(), params }, label, key);
+function updateLayer(id: string, change: (layer: Layer) => Layer, label: string, key?: string): void {
+  applyState({ ...state(), layers: state().layers.map((layer) => (layer.id === id ? change(layer) : layer)) }, label, key && `layer:${id}:${key}`);
 }
-function updateMask(id: string, change: (mask: Mask) => Mask, label: string, key?: string): void {
-  applyState({ ...state(), masks: state().masks.map((mask) => (mask.id === id ? change(mask) : mask)) }, label, key);
+/** Edits the selected layer's sliders, curve, HSL, noise reduction or sharpening. */
+function editSelected(change: (edit: LayerEdit) => LayerEdit, label: string, key?: string): void {
+  const layer = selectedLayer();
+  updateLayer(layer.id, (l) => ({ ...l, edit: change(l.edit) }), isBaseLayer(layer) ? label : `${layer.name}: ${label}`, key);
+}
+function updateMask(layerId: string, change: (mask: Mask) => Mask, label: string, key?: string): void {
+  updateLayer(layerId, (layer) => (layer.mask ? { ...layer, mask: change(layer.mask) } : layer), label, key);
 }
 function undo(): void { if (!cropTool?.active && editHistory.undo()) onStateChanged(); }
 function redo(): void { if (!cropTool?.active && editHistory.redo()) onStateChanged(); }
 
 el('resetAll').addEventListener('click', () => {
-  const mask = selectedMask();
-  if (mask) updateMask(mask.id, (m) => ({ ...m, delta: defaultParams(), curve: defaultCurve(), hsl: defaultHsl() }), `Reset ${mask.name}`);
-  else applyParams(defaultParams(), 'Reset all');
+  const layer = selectedLayer();
+  updateLayer(layer.id, (l) => ({ ...l, edit: defaultLayerEdit() }), isBaseLayer(layer) ? 'Reset all' : `Reset ${layer.name}`);
 });
 el('undo').addEventListener('click', undo);
 el('redo').addEventListener('click', redo);
 
 /* Presets */
 const presetsPanel = createPresetsPanel(el('presets'), {
-  apply: (preset) => applyParams(preset.params, `Preset: ${preset.name}`),
+  apply: (preset) => editSelected((edit) => ({ ...edit, params: preset.params }), `Preset: ${preset.name}`),
   save: (name) => { void saveCurrentPreset(name); },
   remove: (preset) => { void removePreset(preset.id); },
 });
 async function refreshPresets(): Promise<void> { presetsPanel.render(await listPresets()); }
 async function saveCurrentPreset(name: string): Promise<void> {
-  try { await savePreset(name, state().params); await refreshPresets(); say(`Saved preset “${name}”.`); }
+  try { await savePreset(name, selectedLayer().edit.params); await refreshPresets(); say(`Saved preset “${name}”.`); }
   catch { say('Could not save the preset in this browser.'); }
 }
 async function removePreset(id: string): Promise<void> {
@@ -339,45 +334,136 @@ importInput.addEventListener('change', async () => {
   else say('That file is not a RAWit edit file.');
 });
 
-/* Masks */
-function addMask(kind: MaskKind): void {
-  const { masks } = state();
-  if (masks.length >= MAX_MASKS) { say(`You can use up to ${MAX_MASKS} masks per photo.`); return; }
-  const count = masks.filter((mask) => mask.kind === kind).length + 1;
-  const geometry = kind === 'linear' ? [0.5, 0.35, 0.5, 0.65] : kind === 'radial' ? [0.5, 0.5, 0.3, 0.3] : [];
-  const mask = createMask(kind, `${KIND_LABEL[kind]} ${count}`, geometry);
-  selectedMaskId = mask.id;
-  applyState({ ...state(), masks: [...masks, mask] }, `Add ${mask.name}`);
+/* Layers */
+/** Pictures that could not be loaded from storage, so they are not tried again. */
+const missingPictures = new Set<string>();
+/** Pictures that are being restored from storage right now, by picture id. */
+const loadingPictures = new Map<string, Promise<void>>();
+
+/** Gives the renderer the layer stack, and starts restoring pictures it does not have yet (after a reload or an undo). */
+function syncLayers(): void {
+  if (!renderer) return;
+  const { layers } = state();
+  renderer.setLayers(layers);
+  for (const layer of layers) {
+    const pictureId = layer.imageId;
+    if (!pictureId || showsPhoto(layer)) continue;
+    if (renderer.hasLayerImage(pictureId) || loadingPictures.has(pictureId) || missingPictures.has(pictureId)) continue;
+    loadingPictures.set(pictureId, restorePicture(pictureId).finally(() => loadingPictures.delete(pictureId)));
+  }
 }
 
-function removeMask(id: string): void {
-  const mask = state().masks.find((m) => m.id === id);
-  if (!mask) return;
-  applyState({ ...state(), masks: state().masks.filter((m) => m.id !== id) }, `Delete ${mask.name}`);
+async function restorePicture(pictureId: string): Promise<void> {
+  const photo = imageId;
+  if (!photo || !renderer) return;
+  try {
+    const blob = await loadLayerImage(photo, pictureId);
+    if (!blob) throw new Error('The picture is not in storage.');
+    const { bitmap } = await decodeLayerImage(blob, renderer.maxTextureSize);
+    if (!renderer || photo !== imageId) { bitmap.close(); return; }
+    renderer.setLayerImage(pictureId, bitmap);
+    bitmap.close();
+    render();
+    updateHistogram();
+  } catch (error) {
+    console.warn('[RAWit] Could not restore a layer picture.', error);
+    missingPictures.add(pictureId);
+  }
+  renderLayersPanel();
 }
 
-const masksPanel = createMasksPanel(el('masks'), {
-  add: addMask,
-  select: (id) => { selectedMaskId = id; refreshSelection(); },
-  remove: removeMask,
+function renderLayersPanel(): void {
+  const { layers } = state();
+  const missing = new Set(layers.filter((layer) => hasPicture(layer) && !showsPhoto(layer) && layer.imageId !== null && missingPictures.has(layer.imageId)).map((layer) => layer.id));
+  layersPanel.render({ layers, selectedId: selectedLayer().id, missing });
+}
+
+function addLayer(layer: Layer, label: string): void {
+  selectedLayerId = layer.id;
+  applyState({ ...state(), layers: [...state().layers, layer] }, label);
+}
+
+function addAdjustmentLayer(): void {
+  if (!view.hasImage) { say('Open a photo first.'); return; }
+  if (state().layers.length >= MAX_LAYERS) { say(`You can use up to ${MAX_LAYERS} layers per photo.`); return; }
+  const count = state().layers.filter((layer) => layer.kind === 'adjustment').length + 1;
+  const layer = createAdjustmentLayer(`Adjustment ${count}`);
+  addLayer(layer, `Add layer: ${layer.name}`);
+}
+
+async function addImageLayer(file: File): Promise<void> {
+  if (!renderer || !view.hasImage || !imageId) { say('Open a photo first.'); return; }
+  if (state().layers.length >= MAX_LAYERS) { say(`You can use up to ${MAX_LAYERS} layers per photo.`); return; }
+  const photo = imageId;
+  try {
+    const { bitmap, width, height } = await decodeLayerImage(file, renderer.maxTextureSize);
+    if (photo !== imageId) { bitmap.close(); return; } // another photo was opened while the picture was read
+    const pictureId = newImageId();
+    renderer.setLayerImage(pictureId, bitmap);
+    bitmap.close();
+    void saveLayerImage(photo, pictureId, file);
+    const layer = createImageLayer(file.name.replace(/\.[^.]+$/, '') || 'Layer', pictureId, width / height, view.sourceWidth, view.sourceHeight);
+    addLayer(layer, `Add layer: ${layer.name}`);
+  } catch (error) {
+    console.error(error);
+    say('Could not read that picture. Try a JPG, PNG or WebP file.', 6000);
+  }
+}
+
+const layersPanel = createLayersPanel(el('layers'), {
+  addImage: (file) => { void addImageLayer(file); },
+  addAdjustment: addAdjustmentLayer,
+  select: (id) => { selectedLayerId = id; refreshSelection(); },
+  remove: (id) => {
+    const layer = state().layers.find((l) => l.id === id);
+    if (!layer || isBaseLayer(layer)) return;
+    if (selectedLayerId === id) selectedLayerId = BASE_LAYER_ID;
+    applyState({ ...state(), layers: state().layers.filter((l) => l.id !== id) }, `Delete layer: ${layer.name}`);
+  },
   move: (id, direction) => {
-    const mask = state().masks.find((m) => m.id === id);
-    const moved = moveMask(state().masks, id, direction);
-    if (mask && moved !== state().masks) applyState({ ...state(), masks: [...moved] }, `Move ${mask.name} ${direction < 0 ? 'up' : 'down'}`);
+    const moved = moveLayer(state().layers, id, direction);
+    if (moved !== state().layers) applyState({ ...state(), layers: [...moved] }, `Move layer ${direction > 0 ? 'up' : 'down'}`);
   },
-  rename: (id, name) => {
-    const mask = state().masks.find((m) => m.id === id);
-    if (mask && name !== mask.name) updateMask(id, (m) => ({ ...m, name }), `Rename ${mask.name} to ${name}`);
+  duplicate: (id) => {
+    const copied = duplicateLayer(state().layers, id);
+    if (copied === state().layers) return;
+    const index = state().layers.findIndex((l) => l.id === id);
+    selectedLayerId = copied[index + 1].id;
+    applyState({ ...state(), layers: [...copied] }, `Duplicate layer: ${copied[index + 1].name}`);
   },
-  update: (id, change) => {
-    const mask = state().masks.find((m) => m.id === id);
-    if (!mask) return;
+  toggle: (id) => {
+    const layer = state().layers.find((l) => l.id === id);
+    if (layer) updateLayer(id, (l) => ({ ...l, visible: !l.visible }), `${layer.visible ? 'Hide' : 'Show'} layer: ${layer.name}`);
+  },
+  rename: (id, name) => updateLayer(id, (l) => ({ ...l, name }), 'Rename layer'),
+  update: (id, change, label, key) => updateLayer(id, (l) => ({ ...l, ...change }), label, key),
+  fit: (id) => updateLayer(id, (l) => {
+    if (!l.imageId) return l;
+    const fitted = createImageLayer(l.name, l.imageId, l.aspect, view.sourceWidth, view.sourceHeight);
+    return { ...l, cx: fitted.cx, cy: fitted.cy, scale: fitted.scale, angle: 0 };
+  }, 'Fit layer to photo'),
+});
+
+/* The mask of the selected layer */
+const masksPanel = createMasksPanel(el('masks'), {
+  add: (kind) => {
+    const layer = selectedLayer();
+    if (layer.mask) return;
+    const geometry = kind === 'linear' ? [0.5, 0.35, 0.5, 0.65] : kind === 'radial' ? [0.5, 0.5, 0.3, 0.3] : [];
+    updateLayer(layer.id, (l) => ({ ...l, mask: createMask(kind, `${KIND_LABEL[kind]} mask`, geometry) }), `${layer.name}: add ${KIND_LABEL[kind].toLowerCase()} mask`);
+  },
+  remove: () => {
+    const layer = selectedLayer();
+    updateLayer(layer.id, (l) => ({ ...l, mask: null }), `${layer.name}: delete mask`);
+  },
+  update: (change) => {
+    const layer = selectedLayer();
     const what = Object.keys(change)[0];
-    updateMask(id, (m) => ({ ...m, ...change }), `${mask.name}: ${what}`, `${id}:${what}`);
+    updateMask(layer.id, (m) => ({ ...m, ...change }), `${layer.name}: mask ${what}`, `mask:${what}`);
   },
-  clear: (id) => {
-    const mask = state().masks.find((m) => m.id === id);
-    if (mask) updateMask(id, (m) => ({ ...m, strokes: [] }), `${mask.name}: clear strokes`);
+  clear: () => {
+    const layer = selectedLayer();
+    updateMask(layer.id, (m) => ({ ...m, strokes: [] }), `${layer.name}: clear strokes`);
   },
   overlay: (on) => { showMaskOverlay = on; refreshSelection(); },
   brush: (change) => { Object.assign(brush, change); renderMasksPanel(); },
@@ -390,22 +476,22 @@ const maskTool: CanvasTool | null = renderer
     atlas: renderer.masks,
     selected: () => {
       const mask = selectedMask();
-      return mask ? { mask, channel: state().masks.indexOf(mask) } : null;
+      return maskEditing() && mask ? { mask, channel: state().layers.findIndex((layer) => layer.id === selectedLayer().id) } : null;
     },
     brush: () => ({ ...brush }),
     onStroke: (channel, stroke) => {
-      const mask = state().masks[channel] as Mask | undefined;
-      if (!mask) return;
-      const next: Mask = { ...mask, strokes: [...mask.strokes, stroke] };
+      const layer = state().layers[channel] as Layer | undefined;
+      if (!layer?.mask) return;
+      const next: Mask = { ...layer.mask, strokes: [...layer.mask.strokes, stroke] };
       rendered[channel] = shapeKey(next); // the stroke is already painted, so the channel needs no redraw
-      updateMask(mask.id, () => next, `${mask.name}: ${stroke.erase ? 'erase' : 'brush stroke'}`);
+      updateMask(layer.id, () => next, `${layer.name}: mask ${stroke.erase ? 'erase' : 'brush stroke'}`);
     },
     onGradient: (channel, geometry) => {
-      const mask = state().masks[channel] as Mask | undefined;
-      if (!mask) return;
-      const next: Mask = { ...mask, geometry };
+      const layer = state().layers[channel] as Layer | undefined;
+      if (!layer?.mask) return;
+      const next: Mask = { ...layer.mask, geometry };
       rendered[channel] = shapeKey(next);
-      updateMask(mask.id, () => next, `${mask.name}: gradient`);
+      updateMask(layer.id, () => next, `${layer.name}: mask gradient`);
     },
     onPreview: render,
   })
@@ -437,7 +523,6 @@ function toggleCrop(): void {
   if (!cropTool) return;
   if (cropTool.active) { cropTool.commit(); return; }
   if (!view.hasImage) { say('Open a photo first.'); return; }
-  if (selectedMaskId) { selectedMaskId = null; refreshSelection(); }
   cropTool.start(state().crop);
 }
 cropButton.addEventListener('click', toggleCrop);
@@ -474,10 +559,15 @@ function showPhoto(photo: PhotoInfo): void {
 async function beginEditing(id: string, name: string): Promise<void> {
   imageId = id;
   imageName = name.replace(/\.[^.]+$/, '');
-  selectedMaskId = null;
+  selectedLayerId = BASE_LAYER_ID;
+  missingPictures.clear();
+  loadingPictures.clear();
+  renderer?.releaseLayerImages(new Set()); // the pictures belong to the photo that is replaced
   const saved = await loadEdits(id);
   if (saved) editHistory.restore(saved);
   else editHistory.reset(defaultState());
+  const kept = new Set(editHistory.snapshot().entries.flatMap((entry) => [...usedImages(entry.state.layers)]));
+  void pruneLayerImages(id, kept); // pictures that no history entry uses any more
 }
 
 /** Remembers the photo so a reload can bring it back together with its edits. */
@@ -635,7 +725,7 @@ el('libraryClose').addEventListener('click', () => showLibrary(false));
 
 /** The magnifier follows the mouse over the photo. It steps aside while cropping or painting a mask. */
 const magnifier = renderer
-  ? createMagnifier({ renderer, view, canvas, params: () => state().params, blocked: () => (cropTool?.active ?? false) || selectedMaskId !== null })
+  ? createMagnifier({ renderer, view, canvas, blocked: () => (cropTool?.active ?? false) || maskEditing() })
   : null;
 
 /** Brings back the last photo and its edits after a reload. */
@@ -683,7 +773,8 @@ el('helpBtn').addEventListener('click', () => help.showModal());
 const exportDialog = createExportDialog(async (request, onProgress, signal) => {
   if (!renderer) return;
   await settlePasses();
-  const blob = await exportToBlob(renderer, view, state().params, request, onProgress, signal);
+  await Promise.all(loadingPictures.values()); // layer pictures that are still being restored
+  const blob = await exportToBlob(renderer, view, request, onProgress, signal);
   download(blob, `${request.name}.${request.format === 'jpeg' ? 'jpg' : 'png'}`);
 });
 function openExport(): void {
@@ -727,9 +818,8 @@ window.addEventListener('keydown', (e) => {
     if (file) { e.preventDefault(); openFile(file); }
   }
   else if (key === 'o') { showMaskOverlay = !showMaskOverlay; refreshSelection(); }
-  else if (key === 'escape' && selectedMaskId) { selectedMaskId = null; refreshSelection(); }
   else if (key === '[' || key === ']') { brush.size = clamp(brush.size * (key === ']' ? 1.18 : 1 / 1.18), 0.002, 0.5); renderMasksPanel(); }
-  else if (key === 'e' && selectedMask()?.kind === 'brush') { brush.erase = !brush.erase; renderMasksPanel(); }
+  else if (key === 'e' && maskEditing() && selectedMask()?.kind === 'brush') { brush.erase = !brush.erase; renderMasksPanel(); }
   else if (key === '?') help.showModal();
   else if (shortcuts[key]) { actions[shortcuts[key]](); render(); }
 });

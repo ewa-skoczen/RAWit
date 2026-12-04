@@ -97,6 +97,7 @@ canvas.tool{cursor:crosshair}
 .mask-options .hint{margin:0 0 10px}
 .check{display:flex;gap:8px;align-items:center;margin-bottom:6px;cursor:pointer}
 .mask-options .field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.mask-options select{background:#262626;border:1px solid var(--line);border-radius:4px;color:var(--text);padding:5px 8px;font:inherit}
 .mask-options input[type=text]{background:#262626;border:1px solid var(--line);border-radius:4px;color:var(--text);padding:5px 8px;font:inherit}
 
 .masklist{list-style:none;margin:8px 0;padding:0}

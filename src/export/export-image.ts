@@ -1,6 +1,5 @@
 import type { Renderer } from '../core/renderer';
 import type { View } from '../core/view';
-import type { EditParams } from '../state/edit-params';
 import { exportSize, type ExportFormat } from './export-size';
 
 export interface ExportSettings {
@@ -18,7 +17,6 @@ export interface ExportSettings {
 export async function exportToBlob(
   renderer: Renderer,
   view: View,
-  params: EditParams,
   settings: ExportSettings,
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
@@ -33,7 +31,7 @@ export async function exportToBlob(
   const stride = width * 4;
   let band: ImageData | null = null;
 
-  await renderer.exportImage(view, params, width, height, {
+  await renderer.exportImage(view, width, height, {
     signal,
     onProgress,
     onBand(pixels, y, rows) {

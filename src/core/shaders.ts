@@ -4,13 +4,22 @@ uniform vec2 uImg; uniform vec2 uCenter; uniform float uZoom; uniform vec2 uView
 uniform vec2 uSrc;         // size of the photo in pixels
 uniform vec2 uCropCenter;  // center of the frame on the photo, 0 to 1
 uniform vec2 uRot;         // cos and sin of the turn from the frame to the photo
-out vec2 vUv;     // where the photo is sampled, 0 to 1
+uniform vec4 uPlace;       // a placed picture: xy is its center and zw its size in photo pixels. zw = 0 for no placement
+uniform vec2 uPlaceRot;    // cos and sin of the angle the placed picture is turned clockwise
+out vec2 vUv;     // position on the photo, 0 to 1
+out vec2 vTex;    // where the layer's picture is sampled, 0 to 1. The same as vUv unless the picture is placed
 out vec2 vFrame;  // position in the frame, 0 to 1 (a vignette follows the crop)
 void main(){
   vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
   vec2 p = (c - 0.5) * uImg;   // frame pixels from the center of the frame
   vUv = uCropCenter + vec2(uRot.x * p.x - uRot.y * p.y, uRot.y * p.x + uRot.x * p.y) / uSrc;
   vFrame = c;
+  vTex = vUv;
+  if (uPlace.z > 0.0) {
+    // Undo the picture's turn (clockwise on screen, the y axis points down), then scale to the picture's 0 to 1.
+    vec2 pp = vUv * uSrc - uPlace.xy;
+    vTex = vec2(uPlaceRot.x * pp.x + uPlaceRot.y * pp.y, -uPlaceRot.y * pp.x + uPlaceRot.x * pp.y) / uPlace.zw + 0.5;
+  }
   vec2 screen = (c * uImg - uCenter) * uZoom + uView * 0.5;
   vec2 clip = screen / uView * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -25,27 +34,22 @@ void main(){
 export const FRAG = /* glsl */ `#version 300 es
 precision highp float;
 precision highp sampler2D;
-precision highp sampler2DArray;
 uniform sampler2D uTex;
-uniform sampler2DArray uMasks; // two layers, four masks each, one per channel
 uniform float uExposure, uContrast, uSaturation, uTemperature, uTint, uVignette;
 uniform float uHighlights, uShadows, uWhites, uBlacks;
 uniform float uSplitX;       // device pixels left of this x show the original, -1 shows only the edit
 uniform float uClip;         // 1 paints clipped highlights red and clipped shadows blue
 uniform vec3 uBackground;    // what transparent pixels are flattened onto
 uniform float uLinearInput;  // 1 when the texture already holds linear light (RAW data)
-uniform vec4 uMaskAmount[2];  // opacity of each mask, four per entry
-uniform vec4 uMaskInvert[2];  // 1 where a mask is inverted
-uniform float uMaskDelta[80]; // parameter offsets per mask, in the order of PARAM_ORDER (core/local-adjustments.ts)
-uniform int uMaskOverlay;    // mask to show as a red overlay, -1 for none
+uniform int uRow;            // the row of the curve and HSL tables that belongs to this layer
+uniform float uFlatten;      // 1 flattens transparent pixels onto uBackground, 0 keeps the alpha for the layer pass
+uniform float uScreenSource; // 1 reads the picture below from the target's own pixels (an adjustment layer), 0 samples the photo
 uniform float uOutside;      // 1 while cropping: the area around the turned photo is drawn dark
-uniform sampler2D uCurve;    // tone curve lookup tables: 256 texels wide, one color channel each. Row 0 is the global curve, row 1 + n mask n
+uniform sampler2D uCurve;    // tone curve lookup tables: 256 texels wide, one color channel each. One row per layer
 uniform sampler2D uHslTex;   // HSL changes: 8 texels (one per color range) wide, hue, saturation, luminance (-1 to 1). Same rows
-uniform float uCurveOn;      // 0 skips the global curve
-uniform float uHslOn;        // 0 skips the global HSL step
-uniform vec4 uMaskCurveOn[2]; // 1 where a mask has a curve
-uniform vec4 uMaskHslOn[2];   // 1 where a mask has HSL changes
-in vec2 vUv; in vec2 vFrame; out vec4 o;
+uniform float uCurveOn;      // 0 skips the curve of this layer
+uniform float uHslOn;        // 0 skips the HSL step of this layer
+in vec2 vUv; in vec2 vTex; in vec2 vFrame; out vec4 o;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const float RAW_BASELINE_EV = 0.5;   // lifts sensor-linear data to a normal brightness
@@ -62,8 +66,7 @@ vec3 shoulder(vec3 x, float knee){
   return min(x, vec3(knee)) + (1.0 - knee) * (1.0 - exp(-t));
 }
 
-// Everything up to the RAW base look. White balance gains, exposure and vignette multiply, so the offsets
-// of several masks can simply be added before this runs, whatever their order.
+// Everything up to the RAW base look: white balance gains, exposure and vignette.
 vec3 base(vec3 c, bool raw, vec2 uv, float ev, float temp, float tint, float vig, float hl){
   // White balance as channel gains in linear light, normalized so brightness stays put.
   vec3 gain = exp2(vec3(0.5 * temp, -0.25 * tint, -0.5 * temp));
@@ -85,7 +88,7 @@ vec3 base(vec3 c, bool raw, vec2 uv, float ev, float temp, float tint, float vig
 }
 
 // The tonal adjustments. They do not commute (lifting shadows then adding contrast is not the same as the
-// reverse), so the global edit applies them first and then every mask in turn, on top of the result so far.
+// reverse), so they always run in this order.
 vec3 tone(vec3 s, float hl, float sh, float wh, float bl, float con, float sat){
   // Each slider is limited to its own part of the tonal range by a mask on brightness.
   float y = dot(s, LUMA);
@@ -141,7 +144,7 @@ vec3 hslAdjust(vec3 c, int row){
   return clamp(hsl2rgb(vec3(h, s, l)), 0.0, 1.0);
 }
 
-const float LUT_ROWS = 9.0;   // the global curve and eight masks
+const float LUT_ROWS = 8.0;   // one row per layer (MAX_LAYERS in state/layers.ts)
 
 vec3 curve(vec3 c, int row){
   vec3 x = c * (255.0 / 256.0) + 0.5 / 256.0;                      // aim at texel centers
@@ -151,44 +154,20 @@ vec3 curve(vec3 c, int row){
 
 void main(){
   if (uOutside > 0.5 && (vUv.x < 0.0 || vUv.y < 0.0 || vUv.x > 1.0 || vUv.y > 1.0)) { o = vec4(0.11, 0.11, 0.11, 1.0); return; }
-  vec4 t = texture(uTex, vUv);
+  // An adjustment layer works on what is below it, which is the target's own picture. Other layers sample their picture.
+  vec4 t = uScreenSource > 0.5 ? texelFetch(uTex, ivec2(gl_FragCoord.xy), 0) : texture(uTex, vTex);
+  if (vTex.x < 0.0 || vTex.y < 0.0 || vTex.x > 1.0 || vTex.y > 1.0) t.a = 0.0;   // outside a placed picture
   bool raw = uLinearInput > 0.5;
   vec3 lin = raw ? t.rgb : toLinear(t.rgb);
-
-  vec4 maskA = texture(uMasks, vec3(vUv, 0.0));   // masks 1 to 4
-  vec4 maskB = texture(uMasks, vec3(vUv, 1.0));   // masks 5 to 8
-  vec4 weightA = mix(maskA, 1.0 - maskA, uMaskInvert[0]) * uMaskAmount[0];
-  vec4 weightB = mix(maskB, 1.0 - maskB, uMaskInvert[1]) * uMaskAmount[1];
-  float weight[8] = float[8](weightA.x, weightA.y, weightA.z, weightA.w, weightB.x, weightB.y, weightB.z, weightB.w);
 
   vec3 shown;
   if (gl_FragCoord.x < uSplitX) {                                  // the "before" side of the comparison
     shown = raw ? base(lin, true, vFrame, 0.0, 0.0, 0.0, 0.0, 0.0) : t.rgb;
   } else {
-    // Light-based offsets of all masks are summed, weighted by each mask's value at this pixel.
-    float ev = uExposure; float temp = uTemperature; float tint = uTint; float vig = uVignette; float hl = uHighlights;
-    for (int i = 0; i < 8; i++) {
-      ev += weight[i] * uMaskDelta[i * 10];
-      hl += weight[i] * uMaskDelta[i * 10 + 2];
-      temp += weight[i] * uMaskDelta[i * 10 + 6];
-      tint += weight[i] * uMaskDelta[i * 10 + 7];
-      vig += weight[i] * uMaskDelta[i * 10 + 9];
-    }
-    vec3 s = base(lin, raw, vFrame, ev, temp, tint, vig, hl);
+    vec3 s = base(lin, raw, vFrame, uExposure, uTemperature, uTint, uVignette, uHighlights);
     s = tone(s, uHighlights, uShadows, uWhites, uBlacks, uContrast, uSaturation);
-    // Tonal offsets are applied mask by mask. The last mask in the list goes first and the first one
-    // ends up on top, like layers, so the order of the masks matters where they overlap.
-    for (int j = 7; j >= 0; j--) {
-      if (weight[j] > 0.0) {
-        int o = j * 10;
-        vec3 m = tone(s, uMaskDelta[o + 2], uMaskDelta[o + 3], uMaskDelta[o + 4], uMaskDelta[o + 5], uMaskDelta[o + 1], uMaskDelta[o + 8]);
-        if (uMaskHslOn[j >> 2][j & 3] > 0.5) m = hslAdjust(m, j + 1);
-        if (uMaskCurveOn[j >> 2][j & 3] > 0.5) m = curve(m, j + 1);
-        s = mix(s, m, weight[j]);
-      }
-    }
-    if (uHslOn > 0.5) s = hslAdjust(s, 0);
-    if (uCurveOn > 0.5) s = curve(s, 0);
+    if (uHslOn > 0.5) s = hslAdjust(s, uRow);
+    if (uCurveOn > 0.5) s = curve(s, uRow);
     shown = s;
   }
 
@@ -197,11 +176,6 @@ void main(){
     if (m >= 0.995) shown = vec3(1.0, 0.1, 0.1);
     else if (m <= 0.005) shown = vec3(0.1, 0.3, 1.0);
   }
-  if (uMaskOverlay >= 0) {                                         // red tint where the selected mask applies
-    vec4 overlayMask = uMaskOverlay < 4 ? maskA : maskB;
-    float value = overlayMask[uMaskOverlay & 3];
-    float inside = uMaskInvert[uMaskOverlay >> 2][uMaskOverlay & 3] > 0.5 ? 1.0 - value : value;
-    shown = mix(shown, vec3(1.0, 0.1, 0.1), 0.55 * inside);
-  }
-  o = vec4(mix(uBackground, shown, t.a), 1.0);                     // transparent PNGs show the background
+  o = uFlatten > 0.5 ? vec4(mix(uBackground, shown, t.a), 1.0)     // transparent PNGs show the background
+                     : vec4(shown, t.a);
 }`;

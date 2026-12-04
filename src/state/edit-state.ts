@@ -1,62 +1,53 @@
 import { sanitizeCrop, type Crop } from './crop';
-import { defaultCurve, sanitizeCurve, type ToneCurve } from './curve';
-import { defaultParams, type EditParams } from './edit-params';
-import { defaultDenoise, sanitizeDenoise, type Denoise } from './denoise';
-import { defaultHsl, sanitizeHsl, type HslAdjust } from './hsl';
-import { defaultSharpen, sanitizeSharpen, type Sharpen } from './sharpen';
-import { sanitizeMasks, type Mask } from './masks';
-import { sanitizeParams } from './serialize';
+import { BASE_IMAGE, createBaseLayer, layersFromLegacy, sanitizeLayers, type Layer } from './layers';
 
-/** Everything the user has done to a photo: the global edit, the local masks and the crop. */
+/**
+ * Everything the user has done to a photo: the crop and the stack of layers. The first layer shows the photo
+ * itself, and each layer has its own edit and its own mask. See `layers.ts`.
+ */
 export interface EditState {
-  params: EditParams;
-  masks: Mask[];
-  /** The crop and straighten angle, or null for the whole photo. */
+  /** The crop and straighten angle, or null for the whole photo. It applies to the whole stack. */
   crop: Crop | null;
-  /** The tone curve, applied last to the whole photo. */
-  curve: ToneCurve;
-  /** Hue, saturation and luminance changes for eight color ranges. */
-  hsl: HslAdjust;
-  /** Noise reduction, applied to the photo before everything else. */
-  denoise: Denoise;
-  /** Sharpening, applied after noise reduction and before everything else. */
-  sharpen: Sharpen;
+  /** From the bottom layer to the top one. The first is always the base layer. */
+  layers: Layer[];
 }
 
-export const defaultState = (): EditState => ({ params: defaultParams(), masks: [], crop: null, curve: defaultCurve(), hsl: defaultHsl(), denoise: defaultDenoise(), sharpen: defaultSharpen() });
+export const defaultState = (): EditState => ({ crop: null, layers: [createBaseLayer()] });
 
-/** Valid state from anything. Edits saved before masks or crops existed still load. */
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+/**
+ * Valid state from anything. Edits saved before layers existed (a global edit plus masks, or plain
+ * slider values from the very first version) still load: see `layersFromLegacy`.
+ */
 export function sanitizeState(input: unknown): EditState {
-  if (typeof input === 'object' && input !== null && 'params' in input) {
-    const source = input as { params: unknown; masks?: unknown; crop?: unknown; curve?: unknown; hsl?: unknown; denoise?: unknown; sharpen?: unknown };
-    return {
-      params: sanitizeParams(source.params),
-      masks: sanitizeMasks(source.masks),
-      crop: sanitizeCrop(source.crop),
-      curve: sanitizeCurve(source.curve),
-      hsl: sanitizeHsl(source.hsl),
-      denoise: sanitizeDenoise(source.denoise),
-      sharpen: sanitizeSharpen(source.sharpen),
-    };
-  }
-  return { ...defaultState(), params: sanitizeParams(input) };
+  if (!isRecord(input)) return defaultState();
+  if (Array.isArray(input.layers)) return { crop: sanitizeCrop(input.crop), layers: sanitizeLayers(input.layers) };
+  if ('params' in input) return { crop: sanitizeCrop(input.crop), layers: layersFromLegacy(input) };
+  return { crop: null, layers: layersFromLegacy({ params: input }) };
 }
 
 const FORMAT = 'rawit-edit';
-const VERSION = 6;
+const VERSION = 7;
 
+/** Layers that show another picture are not written: the picture is not part of an edit file. */
 export function serializeState(state: EditState): string {
-  return JSON.stringify({ format: FORMAT, version: VERSION, params: state.params, masks: state.masks, crop: state.crop, curve: state.curve, hsl: state.hsl, denoise: state.denoise, sharpen: state.sharpen }, null, 2);
+  const portable = state.layers.filter((layer) => layer.kind === 'adjustment' || layer.imageId === BASE_IMAGE);
+  return JSON.stringify({ format: FORMAT, version: VERSION, crop: state.crop, layers: portable }, null, 2);
 }
 
-/** Parses an exported edit file (version 1 had no masks, versions below 3 no crop, versions below 4 no curve or HSL, versions below 5 no noise reduction, versions below 6 no sharpening). Returns null when it is not a RAWit edit file. */
+/**
+ * Parses an exported edit file. Versions below 7 had a global edit and masks instead of layers (version 1 had
+ * no masks, versions below 3 no crop, versions below 4 no curve or HSL, versions below 5 no noise
+ * reduction, version 5 no sharpening). Returns null when it is not a RAWit edit file.
+ */
 export function parseState(text: string): EditState | null {
   try {
     const data: unknown = JSON.parse(text);
-    if (typeof data !== 'object' || data === null) return null;
-    const file = data as { format?: unknown; params?: unknown; masks?: unknown; crop?: unknown; curve?: unknown; hsl?: unknown; denoise?: unknown; sharpen?: unknown };
-    if (file.format !== FORMAT || typeof file.params !== 'object' || file.params === null) return null;
-    return sanitizeState({ params: file.params, masks: file.masks, crop: file.crop, curve: file.curve, hsl: file.hsl, denoise: file.denoise, sharpen: file.sharpen });
+    if (!isRecord(data) || data.format !== FORMAT) return null;
+    if (Array.isArray(data.layers)) return sanitizeState({ crop: data.crop, layers: data.layers });
+    if (!isRecord(data.params)) return null;
+    return sanitizeState({ params: data.params, masks: data.masks, crop: data.crop, curve: data.curve, hsl: data.hsl, denoise: data.denoise, sharpen: data.sharpen });
   } catch {
     return null;
   }

@@ -1,14 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { defaultParams } from './edit-params';
-import { MAX_MASKS, createMask, moveMask, sanitizeMasks } from './masks';
+import { MAX_MASKS, createMask, moveMask, sanitizeMask, sanitizeMasks } from './masks';
 
 const stroke = { erase: false, size: 0.05, hardness: 0.5, flow: 1, points: [0.1, 0.2, 1, 0.3, 0.4, 1] };
 
 describe('createMask', () => {
-  it('starts at full amount with no offsets and no strokes', () => {
+  it('starts at full amount with no strokes', () => {
     const mask = createMask('brush', 'Brush 1');
     expect(mask).toMatchObject({ kind: 'brush', name: 'Brush 1', amount: 100, invert: false, strokes: [] });
-    expect(mask.delta).toEqual(defaultParams());
   });
 
   it('gives every mask its own id', () => {
@@ -38,10 +36,9 @@ describe('sanitizeMasks', () => {
     expect(masks[0].kind).toBe('radial');
   });
 
-  it('clamps numbers and sanitizes the offsets', () => {
-    const [mask] = sanitizeMasks([{ kind: 'radial', geometry: [0.5, 0.5, 0.2, 0.2], amount: 500, feather: -20, delta: { exposure: 99 } }]);
+  it('clamps numbers', () => {
+    const [mask] = sanitizeMasks([{ kind: 'radial', geometry: [0.5, 0.5, 0.2, 0.2], amount: 500, feather: -20 }]);
     expect(mask).toMatchObject({ amount: 100, feather: 0 });
-    expect(mask.delta.exposure).toBe(5);
   });
 
   it('keeps valid strokes and repairs their numbers', () => {
@@ -83,19 +80,10 @@ describe('moveMask', () => {
   });
 });
 
-describe('curve and HSL on a mask', () => {
-  it('start neutral and survive sanitizing', () => {
-    const mask = createMask('radial', 'R', [0.5, 0.5, 0.2, 0.2]);
-    mask.curve.rgb = [{ x: 0, y: 0 }, { x: 0.5, y: 0.7 }, { x: 1, y: 1 }];
-    mask.hsl[2] = { hue: 10, sat: -20, lum: 5 };
-    const [clean] = sanitizeMasks(JSON.parse(JSON.stringify([mask])));
-    expect(clean.curve).toEqual(mask.curve);
-    expect(clean.hsl).toEqual(mask.hsl);
-  });
-  it('are filled in for masks saved before they existed', () => {
-    const old = { id: 'a', name: 'Old', kind: 'radial', geometry: [0.5, 0.5, 0.2, 0.2], delta: {} };
-    const [mask] = sanitizeMasks([old]);
-    expect(mask.curve.rgb).toHaveLength(2);
-    expect(mask.hsl).toHaveLength(8);
+describe('sanitizeMask', () => {
+  it('repairs one mask and rejects what is not a mask', () => {
+    expect(sanitizeMask({ kind: 'radial', geometry: [0.5, 0.5, 0.2, 0.2], amount: 500 })).toMatchObject({ kind: 'radial', amount: 100 });
+    expect(sanitizeMask(null)).toBeNull();
+    expect(sanitizeMask({ kind: 'linear' })).toBeNull();
   });
 });

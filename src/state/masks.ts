@@ -1,10 +1,6 @@
 import { clamp } from '../lib/math';
-import { defaultCurve, sanitizeCurve, type ToneCurve } from './curve';
-import { defaultParams, type EditParams } from './edit-params';
-import { defaultHsl, sanitizeHsl, type HslAdjust } from './hsl';
-import { sanitizeParams } from './serialize';
 
-/** The most masks one photo can have. They share a two-layer texture: four masks per layer, one per color channel. */
+/** The most masks one photo can have: one per layer. They share a two-layer texture, four masks per texture layer, one per color channel. */
 export const MAX_MASKS = 8;
 
 export type MaskKind = 'brush' | 'linear' | 'radial';
@@ -21,8 +17,8 @@ export interface BrushStroke {
 }
 
 /**
- * A local adjustment: a mask plus a set of slider offsets. Where the mask is white, the offsets
- * are added to the global edit, so a mask at 50% applies half of them.
+ * The mask of a layer: where it is white the layer shows, where it is black it does not, and gray is in
+ * between. It is a shape (brush strokes or a gradient) that is turned into a texture on the GPU.
  */
 export interface Mask {
   id: string;
@@ -36,10 +32,6 @@ export interface Mask {
   /** Linear gradient: x1, y1, x2, y2. Radial: center x, center y, radius x, radius y. All normalized. */
   geometry: number[];
   strokes: BrushStroke[];
-  delta: EditParams;
-  /** Tone curve and HSL changes that apply only where the mask is. */
-  curve: ToneCurve;
-  hsl: HslAdjust;
 }
 
 const KINDS: readonly MaskKind[] = ['brush', 'linear', 'radial'];
@@ -48,7 +40,7 @@ const MAX_POINTS = 30000; // numbers per stroke, so 10,000 points
 
 export function createMask(kind: MaskKind, name: string, geometry: number[] = []): Mask {
   const id = `mask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  return { id, name, kind, amount: 100, invert: false, feather: 50, geometry, strokes: [], delta: defaultParams(), curve: defaultCurve(), hsl: defaultHsl() };
+  return { id, name, kind, amount: 100, invert: false, feather: 50, geometry, strokes: [] };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
@@ -102,9 +94,6 @@ export function sanitizeMasks(input: unknown): Mask[] {
       feather: clamp(finite(item.feather, 50), 0, 100),
       geometry,
       strokes,
-      delta: sanitizeParams(item.delta),
-      curve: sanitizeCurve(item.curve),
-      hsl: sanitizeHsl(item.hsl),
     });
   }
   return masks;
@@ -121,4 +110,9 @@ export function moveMask(masks: readonly Mask[], id: string, direction: -1 | 1):
   const moved = [...masks];
   [moved[from], moved[to]] = [moved[to], moved[from]];
   return moved;
+}
+
+/** One valid mask from anything, or null when it is not a usable mask. */
+export function sanitizeMask(input: unknown): Mask | null {
+  return sanitizeMasks([input])[0] ?? null;
 }
