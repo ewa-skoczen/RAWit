@@ -38,6 +38,7 @@ import { isNeutralSharpen } from './state/sharpen';
 import { createSharpenPanel } from './ui/sharpen-panel';
 import { createMasksPanel } from './ui/masks-panel';
 import { createMaskTool, type BrushSettings } from './ui/mask-tool';
+import { createLayerTool } from './ui/layer-tool';
 import { createPanel } from './ui/panel';
 import { createPresetsPanel } from './ui/presets';
 import { showRawInfo } from './ui/raw-info';
@@ -742,7 +743,22 @@ async function restoreSession(): Promise<void> {
 }
 
 const compare = createCompare(() => view.hasImage, render);
-attachViewportControls(canvas, view, render, () => maskTool);
+/** Drags the selected picture layer, when it has no mask to paint on. */
+const layerTool: CanvasTool | null = renderer
+  ? createLayerTool({
+    view,
+    canvas,
+    selected: () => {
+      const layer = selectedLayer();
+      return layer.kind === 'image' && !showsPhoto(layer) && !layer.mask && !(cropTool?.active ?? false) ? layer : null;
+    },
+    onChange: (placement, what) => {
+      const layer = selectedLayer();
+      updateLayer(layer.id, (l) => ({ ...l, ...placement }), `${what} layer: ${layer.name}`, `drag-${what}`);
+    },
+  })
+  : null;
+attachViewportControls(canvas, view, render, () => (maskTool?.active() ? maskTool : layerTool));
 
 /* Toolbar buttons and keyboard shortcuts */
 const actions = {

@@ -136,7 +136,10 @@ export function createLayersPanel(root: HTMLElement, handlers: LayersPanelHandle
   missingHint.className = 'hint';
   missingHint.textContent = 'The picture of this layer is not available any more, so it is not drawn. Delete the layer or add the picture again.';
 
-  options.append(nameRow, missingHint, blendRow, opacity.row, x.row, y.row, size.row, angle.row, buttons);
+  const dragHint = document.createElement('p');
+  dragHint.className = 'hint';
+  dragHint.textContent = 'Drag on the photo to move this layer. Shift + drag scales it, Alt + drag rotates it, and Space + drag pans the photo. A mask on the layer turns the drag into painting.';
+  options.append(nameRow, missingHint, dragHint, blendRow, opacity.row, x.row, y.row, size.row, angle.row, buttons);
   root.append(file, adders, limitHint, emptyHint, list, options);
 
   return {
@@ -200,6 +203,7 @@ export function createLayersPanel(root: HTMLElement, handlers: LayersPanelHandle
       blendRow.hidden = isBaseLayer(current); // the photo layer is always drawn normally
       for (const range of [x, y, size, angle]) range.row.hidden = !placed;
       fit.hidden = !placed;
+      dragHint.hidden = !placed;
       blend.value = current.blend;
       setRange(opacity, current.opacity, `${Math.round(current.opacity)}%`);
       setRange(x, +(current.cx * 100).toFixed(1), `${(current.cx * 100).toFixed(1)}%`);
