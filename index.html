@@ -18,6 +18,7 @@
         <button id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
       </div>
       <button id="crop" aria-pressed="false" title="Crop and straighten (C)">Crop</button>
+      <button id="saveProject" title="Save the photo, all edits and layers as one project file (Ctrl+S)">Save project</button>
       <button id="export" title="Export (Ctrl+E)">Export</button>
       <button id="libraryBtn" aria-pressed="false" title="Show or hide the photo library (G)">Library</button>
       <span class="sp"></span>
@@ -159,6 +160,7 @@
       <dt><kbd>\</kbd></dt><dd>Show the original (before)</dd>
       <dt><kbd>Y</kbd></dt><dd>Split before and after</dd>
       <dt><kbd>J</kbd></dt><dd>Show clipped highlights (red) and shadows (blue)</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save the project file (photo, edits and layers)</dd>
       <dt><kbd>Ctrl</kbd> <kbd>E</kbd></dt><dd>Export the photo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo</dd>
@@ -177,6 +179,16 @@
     <p class="hint">Scroll to zoom, drag to pan, double-click the photo to switch between fit and 100%.</p>
     <form method="dialog"><button class="primary">Close</button></form>
   </dialog>
+  <dialog id="replaceDialog">
+    <h2 id="replaceTitle">Open another photo?</h2>
+    <p id="replaceText"></p>
+    <div class="dialog-actions">
+      <button id="replaceSave">Save project…</button>
+      <button id="replaceOpen">Open without saving</button>
+      <button id="replaceCancel" class="primary">Cancel</button>
+    </div>
+  </dialog>
+
   <dialog id="exportDialog">
     <form id="exportForm">
       <h2>Export</h2>

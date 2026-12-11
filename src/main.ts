@@ -16,6 +16,8 @@ import { fitCrop, type Crop } from './state/crop';
 import { defaultState, parseState, serializeState, type EditState } from './state/edit-state';
 import { MAX_MASKS, createMask, type BrushStroke, type Mask, type MaskKind } from './state/masks';
 import { loadEdits, loadSession, saveEdits, saveSession } from './state/persistence';
+import { isProjectFile, readProject, writeProject } from './project/project-file';
+import { askReplace } from './ui/replace-dialog';
 import {
   BASE_LAYER_ID, MAX_LAYERS, createAdjustmentLayer, createImageLayer, defaultLayerEdit, duplicateLayer, hasPicture, isBaseLayer,
   moveLayer, newImageId, showsPhoto, usedImages, type Layer, type LayerEdit,
@@ -54,6 +56,12 @@ const state = (): EditState => editHistory.current;
 let imageId: string | null = null;
 let imageName = 'photo';
 let showClipping = false;
+/** The photo as it was opened, kept so it can go into a project file. Null for the built-in test image. */
+let currentPhoto: { blob: Blob | null; name: string; lastModified: number } | null = null;
+/** Pictures of layers added in this session, so a project can be saved even if browser storage refused them. */
+const layerBlobs = new Map<string, Blob>();
+/** True while there are edits that are not saved as a project file. */
+let dirty = false;
 
 /* Layers: which one is selected, whether its mask is being edited on the photo, and the brush the next stroke will use. */
 let selectedLayerId = BASE_LAYER_ID;
@@ -134,6 +142,7 @@ const denoisePanel = createDenoisePanel(el('denoise'), (denoise, label, key) => 
 const sharpenPanel = createSharpenPanel(el('sharpen'), (sharpen, label, key) => editSelected((edit) => ({ ...edit, sharpen }), label, key));
 const historyPanel = createHistoryPanel(el('history'), (index) => {
   editHistory.jump(index);
+  dirty = true;
   onStateChanged();
 });
 
@@ -282,6 +291,7 @@ function onStateChanged(): void {
 
 function applyState(next: EditState, label: string, key?: string): void {
   editHistory.push(label, next, key);
+  dirty = true;
   onStateChanged();
 }
 function updateLayer(id: string, change: (layer: Layer) => Layer, label: string, key?: string): void {
@@ -295,8 +305,8 @@ function editSelected(change: (edit: LayerEdit) => LayerEdit, label: string, key
 function updateMask(layerId: string, change: (mask: Mask) => Mask, label: string, key?: string): void {
   updateLayer(layerId, (layer) => (layer.mask ? { ...layer, mask: change(layer.mask) } : layer), label, key);
 }
-function undo(): void { if (!cropTool?.active && editHistory.undo()) onStateChanged(); }
-function redo(): void { if (!cropTool?.active && editHistory.redo()) onStateChanged(); }
+function undo(): void { if (!cropTool?.active && editHistory.undo()) { dirty = true; onStateChanged(); } }
+function redo(): void { if (!cropTool?.active && editHistory.redo()) { dirty = true; onStateChanged(); } }
 
 el('resetAll').addEventListener('click', () => {
   const layer = selectedLayer();
@@ -421,6 +431,7 @@ async function addImageLayer(file: File): Promise<void> {
       ({ width, height } = await decodeRawPicture(file, pictureId));
       el('msg').style.display = 'none';
       if (photo !== imageId) { renderer.releaseLayerImages(usedImages(state().layers)); return; } // another photo was opened meanwhile
+      layerBlobs.set(pictureId, asRawLayerBlob(file));
       void saveLayerImage(photo, pictureId, asRawLayerBlob(file));
     } else {
       const decoded = await decodeLayerImage(file, renderer.maxTextureSize);
@@ -428,6 +439,7 @@ async function addImageLayer(file: File): Promise<void> {
       if (photo !== imageId) { decoded.bitmap.close(); return; } // another photo was opened while the picture was read
       renderer.setLayerImage(pictureId, decoded.bitmap);
       decoded.bitmap.close();
+      layerBlobs.set(pictureId, file);
       void saveLayerImage(photo, pictureId, file);
     }
     const layer = createImageLayer(file.name.replace(/\.[^.]+$/, '') || 'Layer', pictureId, width / height, view.sourceWidth, view.sourceHeight);
@@ -589,11 +601,13 @@ async function beginEditing(id: string, name: string): Promise<void> {
   imageName = name.replace(/\.[^.]+$/, '');
   selectedLayerId = BASE_LAYER_ID;
   missingPictures.clear();
+  layerBlobs.clear();
   loadingPictures.clear();
   renderer?.releaseLayerImages(new Set()); // the pictures belong to the photo that is replaced
   const saved = await loadEdits(id);
   if (saved) editHistory.restore(saved);
   else editHistory.reset(defaultState());
+  dirty = editHistory.canUndo; // a photo opened with earlier edits counts as having work that is not in a file
   const kept = new Set(editHistory.snapshot().entries.flatMap((entry) => [...usedImages(entry.state.layers)]));
   void pruneLayerImages(id, kept); // pictures that no history entry uses any more
 }
@@ -639,6 +653,8 @@ async function load(source: ImageBitmapSource, name: string, id: string, blob?: 
 
     showRawInfo(null);
     showPhoto({ name, width, height, textureWidth, textureHeight });
+    const original = blob ?? (source instanceof Blob ? source : null);
+    currentPhoto = { blob: original, name, lastModified: original instanceof File ? original.lastModified : 0 };
     await beginEditing(id, name);
     remember(id, name, blob);
     onStateChanged();
@@ -694,6 +710,7 @@ async function loadRaw(file: File, id: string, save: boolean): Promise<void> {
       ['Pipeline', raw.pipeline === 'RAWit' ? 'RAWit shaders' : 'LibRaw (fallback)'],
       ['Decoded in', `${raw.seconds.toFixed(1)} s`],
     ]);
+    currentPhoto = { blob: file, name, lastModified: file.lastModified };
     await startEditing();
     if (save) remember(id, name, file);
     onStateChanged();
@@ -742,9 +759,57 @@ function showLibrary(show: boolean): void {
   el('app').classList.toggle('library-open', show);
   el('libraryBtn').setAttribute('aria-pressed', String(show));
 }
-function openFiles(files: Iterable<File>): void {
-  const photos = photosIn(files);
-  if (photos.length === 0) { say('No photos found. RAWit opens JPG, PNG, WebP and RAW files.'); return; }
+/** Saves the photo, the whole edit history and the pictures of layers as one project file. */
+async function saveProject(): Promise<boolean> {
+  if (!view.hasImage || !imageId || !currentPhoto) { say('Open a photo first.'); return false; }
+  const photoId = imageId;
+  const history = editHistory.snapshot();
+  const wanted = new Set(history.entries.flatMap((entry) => [...usedImages(entry.state.layers)]));
+  const pictures: Array<{ id: string; blob: Blob }> = [];
+  let missing = 0;
+  for (const id of wanted) {
+    const blob = layerBlobs.get(id) ?? (await loadLayerImage(photoId, id));
+    if (blob) pictures.push({ id, blob }); else missing++;
+  }
+  const project = writeProject({ name: currentPhoto.name, lastModified: currentPhoto.lastModified, photo: currentPhoto.blob, history, pictures });
+  download(project, `${imageName}.rawit`);
+  dirty = false;
+  say(missing > 0
+    ? `Project saved, but ${missing} layer picture${missing > 1 ? 's' : ''} could not be read from this browser and ${missing > 1 ? 'are' : 'is'} missing.`
+    : 'Project saved. Open the .rawit file with Open photos to continue.', missing > 0 ? 9000 : 5000);
+  return true;
+}
+el('saveProject').addEventListener('click', () => { void saveProject(); });
+
+/** Brings a project file back: its edits and layer pictures go to browser storage, then the photo opens like any other. */
+async function openProject(file: File): Promise<void> {
+  const project = await readProject(file);
+  if (!project) { say('That file is not a RAWit project, or it is damaged.', 6000); return; }
+  const photo = project.photo ? new File([project.photo], project.name, { type: project.photo.type, lastModified: project.lastModified }) : null;
+  const id = photo ? fileId(photo) : TEST_IMAGE_ID;
+  window.clearTimeout(saveTimer); // a pending save of the photo that is open now must not overwrite what the project brings
+  for (const picture of project.pictures) await saveLayerImage(id, picture.id, picture.blob);
+  await saveEdits(id, project.history);
+  if (photo) openFile(photo);
+  else void load(makeTestImage(), 'Test image', TEST_IMAGE_ID);
+}
+
+/** Asks before work that is not in a project file is replaced. Resolves to false when the person cancels. */
+async function confirmReplace(opening: 'photo' | 'project'): Promise<boolean> {
+  if (!dirty || !view.hasImage) return true;
+  const choice = await askReplace(imageName, opening);
+  if (choice === 'cancel') return false;
+  if (choice === 'save') return saveProject();
+  return true;
+}
+
+async function openFiles(files: Iterable<File>): Promise<void> {
+  const list = Array.from(files);
+  const project = list.find((file) => isProjectFile(file.name));
+  const photos = project ? [] : photosIn(list);
+  if (!project && photos.length === 0) { say('No photos found. RAWit opens JPG, PNG, WebP and RAW files, and .rawit projects.'); return; }
+  if (!(await confirmReplace(project ? 'project' : 'photo'))) return;
+  if (project) { await openProject(project); return; }
   if (photos.length > 1) { library.setItems(photos); showLibrary(true); }
   openFile(photos[0]);
 }
@@ -848,6 +913,7 @@ window.addEventListener('keydown', (e) => {
     if (key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     else if (key === 'y') { e.preventDefault(); redo(); }
     else if (key === 'e') { e.preventDefault(); openExport(); }
+    else if (key === 's') { e.preventDefault(); void saveProject(); }
     return;
   }
   if (key === '\\') compare.toggle('before');
@@ -870,16 +936,16 @@ window.addEventListener('keydown', (e) => {
 /* Loading: file picker, drag and drop, test image */
 const fileInput = el<HTMLInputElement>('file');
 // RAW files have no common MIME type, so the picker needs their extensions spelled out.
-fileInput.accept = ['image/*', ...RAW_EXTENSIONS.map((extension) => `.${extension}`)].join(',');
+fileInput.accept = ['image/*', '.rawit', ...RAW_EXTENSIONS.map((extension) => `.${extension}`)].join(',');
 el('open').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
-  if (fileInput.files) openFiles(Array.from(fileInput.files));
+  if (fileInput.files) void openFiles(Array.from(fileInput.files));
   fileInput.value = '';
 });
 const folderInput = el<HTMLInputElement>('folderInput');
 el('openFolder').addEventListener('click', () => folderInput.click());
 folderInput.addEventListener('change', () => {
-  if (folderInput.files) openFiles(Array.from(folderInput.files));
+  if (folderInput.files) void openFiles(Array.from(folderInput.files));
   folderInput.value = '';
 });
 el('test').addEventListener('click', () => void load(makeTestImage(), 'Test image', TEST_IMAGE_ID));
@@ -888,7 +954,7 @@ window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) stage.classL
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('over');
-  if (e.dataTransfer?.files.length) openFiles(Array.from(e.dataTransfer.files));
+  if (e.dataTransfer?.files.length) void openFiles(Array.from(e.dataTransfer.files));
 });
 
 canvas.addEventListener('webglcontextlost', (e) => {

@@ -149,3 +149,6 @@ canvas.tool{cursor:crosshair}
 #magnifier{position:absolute;left:0;top:0;width:240px;height:240px;border:2px solid #fff;border-radius:6px;box-shadow:0 4px 18px #000a;pointer-events:none;overflow:hidden;background:#000}
 #magnifier canvas{width:100%;height:100%;cursor:default}
 #magnifierLabel{position:absolute;right:6px;bottom:6px;font-size:11px;background:#000a;padding:1px 6px;border-radius:3px}
+
+dialog p{margin:0;font-size:13px;line-height:1.5;color:var(--muted)}
+.dialog-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:16px}
