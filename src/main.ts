@@ -20,7 +20,7 @@ import {
   BASE_LAYER_ID, MAX_LAYERS, createAdjustmentLayer, createImageLayer, defaultLayerEdit, duplicateLayer, hasPicture, isBaseLayer,
   moveLayer, newImageId, showsPhoto, usedImages, type Layer, type LayerEdit,
 } from './state/layers';
-import { decodeLayerImage, loadLayerImage, pruneLayerImages, saveLayerImage } from './layers/layer-images';
+import { RAW_LAYER_TYPE, asRawLayerBlob, decodeLayerImage, loadLayerImage, pruneLayerImages, saveLayerImage } from './layers/layer-images';
 import { createLayersPanel } from './ui/layers-panel';
 import { deletePreset, listPresets, savePreset } from './state/presets';
 import { createCompare } from './ui/compare';
@@ -354,12 +354,28 @@ function syncLayers(): void {
   }
 }
 
+/** Decodes a RAW file and keeps it on the GPU as the picture of a layer. */
+async function decodeRawPicture(source: Blob, pictureId: string): Promise<{ width: number; height: number }> {
+  if (!renderer) throw new Error('No renderer.');
+  const bytes = new Uint8Array(await source.arrayBuffer());
+  const { width, height } = await uploadRaw(renderer, await decodeRawAuto(bytes), pictureId);
+  return { width, height };
+}
+
 async function restorePicture(pictureId: string): Promise<void> {
   const photo = imageId;
   if (!photo || !renderer) return;
   try {
     const blob = await loadLayerImage(photo, pictureId);
     if (!blob) throw new Error('The picture is not in storage.');
+    if (blob.type === RAW_LAYER_TYPE) {
+      await decodeRawPicture(blob, pictureId);
+      if (photo !== imageId) { renderer.releaseLayerImages(usedImages(state().layers)); return; }
+      render();
+      updateHistogram();
+      renderLayersPanel();
+      return;
+    }
     const { bitmap } = await decodeLayerImage(blob, renderer.maxTextureSize);
     if (!renderer || photo !== imageId) { bitmap.close(); return; }
     renderer.setLayerImage(pictureId, bitmap);
@@ -397,17 +413,28 @@ async function addImageLayer(file: File): Promise<void> {
   if (state().layers.length >= MAX_LAYERS) { say(`You can use up to ${MAX_LAYERS} layers per photo.`); return; }
   const photo = imageId;
   try {
-    const { bitmap, width, height } = await decodeLayerImage(file, renderer.maxTextureSize);
-    if (photo !== imageId) { bitmap.close(); return; } // another photo was opened while the picture was read
     const pictureId = newImageId();
-    renderer.setLayerImage(pictureId, bitmap);
-    bitmap.close();
-    void saveLayerImage(photo, pictureId, file);
+    let width: number;
+    let height: number;
+    if (isRawFile(file.name)) {
+      say('Decoding the RAW file for the new layer…', 20000);
+      ({ width, height } = await decodeRawPicture(file, pictureId));
+      el('msg').style.display = 'none';
+      if (photo !== imageId) { renderer.releaseLayerImages(usedImages(state().layers)); return; } // another photo was opened meanwhile
+      void saveLayerImage(photo, pictureId, asRawLayerBlob(file));
+    } else {
+      const decoded = await decodeLayerImage(file, renderer.maxTextureSize);
+      ({ width, height } = decoded);
+      if (photo !== imageId) { decoded.bitmap.close(); return; } // another photo was opened while the picture was read
+      renderer.setLayerImage(pictureId, decoded.bitmap);
+      decoded.bitmap.close();
+      void saveLayerImage(photo, pictureId, file);
+    }
     const layer = createImageLayer(file.name.replace(/\.[^.]+$/, '') || 'Layer', pictureId, width / height, view.sourceWidth, view.sourceHeight);
     addLayer(layer, `Add layer: ${layer.name}`);
   } catch (error) {
     console.error(error);
-    say('Could not read that picture. Try a JPG, PNG or WebP file.', 6000);
+    say('Could not read that file. Try a JPG, PNG, WebP or RAW file.', 6000);
   }
 }
 

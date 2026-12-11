@@ -6,6 +6,10 @@ import { kvDelete, kvGet, kvKeys, kvSet } from '../state/storage';
 /** Layer pictures are scaled down to this long edge. A 4096 px picture takes about 64 MB of GPU memory. */
 export const MAX_LAYER_EDGE = 4096;
 
+/** A RAW file kept for a layer is stored with this type, so a reload knows it must be decoded again instead of shown as a picture. */
+export const RAW_LAYER_TYPE = 'application/x-rawit-raw';
+export const asRawLayerBlob = (file: Blob): Blob => new Blob([file], { type: RAW_LAYER_TYPE });
+
 const key = (photoId: string, imageId: string): string => `${photoId}::${imageId}`;
 
 /** Decodes a picture for a layer: EXIF orientation applied, straight alpha, and scaled down when it is large. */

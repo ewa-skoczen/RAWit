@@ -264,6 +264,23 @@ export class Renderer {
     }
   }
 
+  /** Makes a finished texture the photo, or (with `target`) the picture of an image layer. */
+  private commitTexture(texture: WebGLTexture, width: number, height: number, linear: boolean, target?: string): void {
+    const { gl } = this;
+    if (target !== undefined) {
+      const old = this.pictures.get(target);
+      if (old) gl.deleteTexture(old.texture);
+      this.pictures.set(target, { texture, width, height, linear });
+      return;
+    }
+    this.resetPasses(); // the old results belong to the photo that is replaced
+    if (this.texture) gl.deleteTexture(this.texture);
+    this.texture = texture;
+    this.textureWidth = width;
+    this.textureHeight = height;
+    this.linearInput = linear;
+  }
+
   setImage(bitmap: ImageBitmap): void {
     const gl = this.gl;
     this.resetPasses(); // the old results belong to the photo that is replaced
@@ -283,9 +300,10 @@ export class Renderer {
 
   /**
    * Uploads linear RGB pixels (RAW data) as a 16-bit float texture, a band at a time so the page can
-   * breathe. The new texture replaces the current one only when the upload is complete.
+   * breathe. The new texture replaces the current one only when the upload is complete. With `target` (a
+   * picture id) the result becomes the picture of an image layer, and the photo is left alone.
    */
-  async setLinearImage(image: LinearImage): Promise<void> {
+  async setLinearImage(image: LinearImage, target?: string): Promise<void> {
     const { gl } = this;
     const { data, width, height, channels, maxValue } = image;
     if (width > this.maxTextureSize || height > this.maxTextureSize) {
@@ -322,12 +340,7 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.resetPasses(); // the old results belong to the photo that is replaced
-    if (this.texture) gl.deleteTexture(this.texture);
-    this.texture = texture;
-    this.textureWidth = width;
-    this.textureHeight = height;
-    this.linearInput = true;
+    this.commitTexture(texture, width, height, true, target);
   }
 
   /**
@@ -336,7 +349,7 @@ export class Renderer {
    * 16-bit float texture, the same kind of data setLinearImage takes, so the develop shader is unchanged.
    * Throws when the GPU cannot do this, and the caller then falls back to LibRaw's image.
    */
-  async setMosaicImage(mosaic: RawMosaic): Promise<{ width: number; height: number }> {
+  async setMosaicImage(mosaic: RawMosaic, target?: string): Promise<{ width: number; height: number }> {
     const { gl } = this;
     if (!this.floatMipmaps) throw new Error('This GPU cannot render to 16-bit float textures.');
     const turned = mosaic.flip === 5 || mosaic.flip === 6;
@@ -406,13 +419,8 @@ export class Renderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      this.resetPasses(); // the old results belong to the photo that is replaced
-      if (this.texture) gl.deleteTexture(this.texture);
-      this.texture = output;
-      this.textureWidth = width;
-      this.textureHeight = height;
-      this.linearInput = true;
-        kept = true;
+      this.commitTexture(output, width, height, true, target);
+      kept = true;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);

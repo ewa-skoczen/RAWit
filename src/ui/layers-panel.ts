@@ -1,3 +1,4 @@
+import { RAW_EXTENSIONS } from '../raw/is-raw';
 import { BLEND_MODES, isBlendMode, type BlendMode } from '../state/blend';
 import { CENTER_RANGE, MAX_LAYERS, SCALE_RANGE, isBaseLayer, showsPhoto, type Layer } from '../state/layers';
 
@@ -61,7 +62,7 @@ export function createLayersPanel(root: HTMLElement, handlers: LayersPanelHandle
 
   const file = document.createElement('input');
   file.type = 'file';
-  file.accept = 'image/*';
+  file.accept = ['image/*', ...RAW_EXTENSIONS.map((extension) => `.${extension}`)].join(','); // RAW files have no common MIME type
   file.hidden = true;
   file.addEventListener('change', () => {
     const chosen = file.files?.[0];
@@ -150,7 +151,7 @@ export function createLayersPanel(root: HTMLElement, handlers: LayersPanelHandle
       emptyHint.hidden = state.layers.length > 1;
       for (const button of [addAdjustment, addImage]) {
         button.disabled = full;
-        button.title = full ? `Up to ${MAX_LAYERS} layers per photo. Delete one to add another.` : button === addImage ? 'Add a picture as a layer' : 'Add a layer with sliders and no picture';
+        button.title = full ? `Up to ${MAX_LAYERS} layers per photo. Delete one to add another.` : button === addImage ? 'Add a picture or a RAW file as a layer' : 'Add a layer with sliders and no picture';
       }
 
       const top = state.layers.length - 1;

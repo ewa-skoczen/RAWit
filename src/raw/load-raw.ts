@@ -32,20 +32,20 @@ export async function decodeRawAuto(bytes: Uint8Array): Promise<RawDecode> {
   return { kind: 'processed', decoded: await decodeRaw(bytes) };
 }
 
-/** Puts the decoded RAW on the GPU. Falls back to LibRaw's image if the RAW shaders cannot run. */
-export async function uploadRaw(renderer: Renderer, decode: RawDecode): Promise<RawResult> {
+/** Puts the decoded RAW on the GPU, as the photo, or as the picture of an image layer when `target` is given. Falls back to LibRaw's image if the RAW shaders cannot run. */
+export async function uploadRaw(renderer: Renderer, decode: RawDecode, target?: string): Promise<RawResult> {
   if (decode.kind === 'mosaic') {
     try {
-      const size = await renderer.setMosaicImage(decode.decoded.mosaic);
+      const size = await renderer.setMosaicImage(decode.decoded.mosaic, target);
       return { ...size, info: decode.decoded.info, seconds: decode.decoded.seconds, pipeline: 'RAWit' };
     } catch (error) {
       console.warn('[RAWit] The RAW shaders could not run, using LibRaw.', error);
       const image = await decodeRaw(decode.bytes);
-      await renderer.setLinearImage(image);
+      await renderer.setLinearImage(image, target);
       return { width: image.width, height: image.height, info: image.info, seconds: image.seconds, pipeline: 'LibRaw' };
     }
   }
   const image = decode.decoded;
-  await renderer.setLinearImage(image);
+  await renderer.setLinearImage(image, target);
   return { width: image.width, height: image.height, info: image.info, seconds: image.seconds, pipeline: 'LibRaw' };
 }
